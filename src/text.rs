@@ -341,41 +341,64 @@ pub fn normalize_numbers(q: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Splits a query into its text and its house numbers. A house number stands alone (`12`, `12a`, `4/2`, `12-14`)
-/// or closes a run of Chinese or Japanese characters (`丸の内1-9-1`); a number inside a word or a name stays text.
+/// Splits a query into its text and its house numbers. A house number stands alone (`12`, `12a`, `12 a`, `4/2`,
+/// `12-14`) or closes a run of Chinese or Japanese characters (`丸の内1-9-1`); a number inside a word or a name
+/// stays text.
 pub fn parse(q: &str) -> Parsed {
     let q = normalize_numbers(q);
     let mut out = Parsed::default();
-    for raw in q.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
-        let t = raw.trim_matches(|c: char| !c.is_alphanumeric());
-        if t.starts_with(|c: char| c.is_ascii_digit()) {
-            let lead = t.bytes().take_while(u8::is_ascii_digit).count();
-            out.nums.push((crate::build::norm_num(t), lead));
-            // (a word after a dash stays text: "3-chome")
-            for part in t.split(['-', '/', '.']).skip(1) {
-                if part.chars().count() >= 2 && part.chars().all(char::is_alphabetic) {
-                    out.text.push_str(part);
-                    out.text.push(' ');
-                }
+    for seg in q.split([',', ';']) {
+        let mut attach_letter = false;
+        for raw in seg.split_whitespace() {
+            let t = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            if t.is_empty() {
+                attach_letter = false;
+                continue;
             }
-            continue;
-        }
-        // a number at the end of a run of characters without spaces: digits, then dashes and digits
-        let cs: Vec<(usize, char)> = t.char_indices().collect();
-        let mut k = cs.len();
-        while k > 0 && (cs[k - 1].1.is_ascii_digit() || (cs[k - 1].1 == '-' && k < cs.len() && cs[k].1.is_ascii_digit())) {
-            k -= 1;
-        }
-        if k > 0 && k < cs.len() && cs[k].1.is_ascii_digit() && is_ngram_script(cs[k - 1].1) {
-            let num = &t[cs[k].0..];
-            let lead = num.bytes().take_while(u8::is_ascii_digit).count();
-            out.nums.push((crate::build::norm_num(num), lead));
-            out.text.push_str(&t[..cs[k].0]);
+            if attach_letter && raw.len() == 1 && raw.as_bytes()[0].is_ascii_alphabetic() {
+                if let Some((num, _)) = out.nums.last_mut() {
+                    num.push(raw.as_bytes()[0].to_ascii_lowercase() as char);
+                }
+                attach_letter = false;
+                continue;
+            }
+            attach_letter = false;
+            if t.starts_with(|c: char| c.is_ascii_digit()) {
+                let lead = t.bytes().take_while(u8::is_ascii_digit).count();
+                let norm = crate::build::norm_num(t);
+                // Attach a following single ASCII letter ("12 a" -> "12a") when the token ends with a digit
+                // and is not a standalone postcode before any street or place text.
+                let trailing_digit = norm.bytes().last().is_some_and(|b| b.is_ascii_digit());
+                let postcode_like = lead >= 5 || (lead == 4 && out.text.is_empty());
+                attach_letter = trailing_digit && !postcode_like;
+                out.nums.push((norm, lead));
+                // (a word after a dash stays text: "3-chome")
+                for part in t.split(['-', '/', '.']).skip(1) {
+                    if part.chars().count() >= 2 && part.chars().all(char::is_alphabetic) {
+                        out.text.push_str(part);
+                        out.text.push(' ');
+                        attach_letter = false;
+                    }
+                }
+                continue;
+            }
+            // a number at the end of a run of characters without spaces: digits, then dashes and digits
+            let cs: Vec<(usize, char)> = t.char_indices().collect();
+            let mut k = cs.len();
+            while k > 0 && (cs[k - 1].1.is_ascii_digit() || (cs[k - 1].1 == '-' && k < cs.len() && cs[k].1.is_ascii_digit())) {
+                k -= 1;
+            }
+            if k > 0 && k < cs.len() && cs[k].1.is_ascii_digit() && is_ngram_script(cs[k - 1].1) {
+                let num = &t[cs[k].0..];
+                let lead = num.bytes().take_while(u8::is_ascii_digit).count();
+                out.nums.push((crate::build::norm_num(num), lead));
+                out.text.push_str(&t[..cs[k].0]);
+                out.text.push(' ');
+                continue;
+            }
+            out.text.push_str(raw);
             out.text.push(' ');
-            continue;
         }
-        out.text.push_str(raw);
-        out.text.push(' ');
     }
     out
 }
@@ -718,6 +741,24 @@ mod tests {
         let p = parse("Sakuragaoka 3-chome");
         assert_eq!(words(&p.text, 0), vec!["sakuragaoka", "chome"]);
         assert_eq!(normalize_numbers("A23"), "A23");
+        // spaced house-number letter suffixes ("12 a" -> "12a"), without merging across commas, abbreviations or postcodes
+        let p = parse("Mariahilfer Straße 12 a, Wien");
+        assert_eq!(p.nums, vec![("12a".to_string(), 2)]);
+        assert_eq!(words(&p.text, DE), vec!["mariahilfer", "strasse", "wien"]);
+        let p = parse("12 A Hauptstraße");
+        assert_eq!(p.nums, vec![("12a".to_string(), 2)]);
+        assert_eq!(words(&p.text, DE), vec!["hauptstrasse"]);
+        let p = parse("Hauptstraße 12-14 b");
+        assert_eq!(p.nums, vec![("1214b".to_string(), 2)]);
+        let p = parse("Hauptstraße 12, a");
+        assert_eq!(p.nums, vec![("12".to_string(), 2)]);
+        assert_eq!(words(&p.text, DE), vec!["hauptstrasse", "a"]);
+        let p = parse("1010 a");
+        assert_eq!(p.nums, vec![("1010".to_string(), 4)]);
+        assert_eq!(words(&p.text, DE), vec!["a"]);
+        let p = parse("Hauptstraße 12 a. M.");
+        assert_eq!(p.nums, vec![("12".to_string(), 2)]);
+        assert_eq!(words(&p.text, DE), vec!["hauptstrasse", "a", "m"]);
     }
     #[test]
     fn folds() {

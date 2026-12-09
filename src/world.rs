@@ -506,8 +506,9 @@ impl World {
         // lands slightly closer to the street centreline than to the building point. A small rank offset keeps
         // houses and objects right at the point ahead of their road while empty road taps still find the street.
         const STREET_BIAS_M: f64 = 20.0;
+        const MAX_REVERSE_VISITED: usize = 25_000;
         let mut found: Vec<(f64, f64, Hit)> = Vec::new();
-        let mut seen_ent: Vec<(u16, u32)> = Vec::new();
+        let mut seen_ent: std::collections::HashSet<(u16, u32)> = std::collections::HashSet::new();
         let mut pts: Vec<(i32, i32)> = Vec::new();
         let cos_lat = lat.to_radians().cos().max(0.05);
         let seg_dist = |ax: f64, ay: f64, bx: f64, by: f64| -> (f64, i32, i32) {
@@ -522,7 +523,7 @@ impl World {
         };
         let (cx, cy) = (((lon * UNIT) as i32).div_euclid(CELL), ((lat * UNIT) as i32).div_euclid(CELL));
         let rings = ((radius_km / 1.1).ceil() as i32).clamp(0, 6);
-        for (i, s) in self.shards.iter().enumerate() {
+        'shards: for (i, s) in self.shards.iter().enumerate() {
             if Some(i) == self.world || !(-1..=1).any(|dx| (-1..=1).any(|dy| s.covers(lon + dx as f64 * 0.1, lat + dy as f64 * 0.1))) {
                 continue;
             }
@@ -532,12 +533,16 @@ impl World {
                         if dx.abs() != r && dy.abs() != r {
                             continue;
                         }
+                        if seen_ent.len() >= MAX_REVERSE_VISITED {
+                            break 'shards;
+                        }
                         s.cell(cx + dx, cy + dy, |id| {
-                            let key = (i as u16, id);
-                            if seen_ent.contains(&key) {
+                            if seen_ent.len() >= MAX_REVERSE_VISITED {
                                 return;
                             }
-                            seen_ent.push(key);
+                            if !seen_ent.insert((i as u16, id)) {
+                                return;
+                            }
                             let e = s.ent(id);
                             let (mut m, mut hx, mut hy) = (search::metres(lon, lat, e.lon(), e.lat()), e.x, e.y);
                             if e.kind == 1 {

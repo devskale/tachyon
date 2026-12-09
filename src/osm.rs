@@ -90,6 +90,9 @@ struct Blob {
     len: u32,
 }
 
+const MAX_PBF_HEADER: usize = 64 * 1024;
+const MAX_PBF_BLOB: usize = 64 * 1024 * 1024;
+
 /// Where every data blob of the file is: only the small headers are read.
 fn index(f: &File) -> io::Result<Vec<Blob>> {
     let size = f.metadata()?.len();
@@ -100,6 +103,9 @@ fn index(f: &File) -> io::Result<Vec<Blob>> {
     while at + 4 <= size {
         f.read_exact_at(&mut head, at)?;
         let n = u32::from_be_bytes(head) as usize;
+        if n > MAX_PBF_HEADER || at.saturating_add(4).saturating_add(n as u64) > size {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "PBF blob header length out of bounds"));
+        }
         buf.resize(n, 0);
         f.read_exact_at(&mut buf, at + 4)?;
         let (mut kind, mut len) = (&b""[..], 0u32);
@@ -107,14 +113,23 @@ fn index(f: &File) -> io::Result<Vec<Blob>> {
         while let Some((field, v)) = pb.next() {
             match (field, v) {
                 (1, Val::Bytes(s)) => kind = s,
-                (3, Val::Int(n)) => len = n as u32,
+                (3, Val::Int(n)) => {
+                    if n > MAX_PBF_BLOB as u64 {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "PBF blob exceeds maximum allowed size"));
+                    }
+                    len = n as u32;
+                }
                 _ => {}
             }
         }
-        if kind == b"OSMData" {
-            out.push(Blob { at: at + 4 + n as u64, len });
+        let body_at = at + 4 + n as u64;
+        if body_at.saturating_add(len as u64) > size {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "PBF blob extends past end of file"));
         }
-        at += 4 + n as u64 + len as u64;
+        if kind == b"OSMData" {
+            out.push(Blob { at: body_at, len });
+        }
+        at = body_at + len as u64;
     }
     Ok(out)
 }
@@ -132,15 +147,27 @@ const WAYS: u8 = 1;
 const RELATIONS: u8 = 2;
 
 fn inflate(f: &File, b: Blob, raw: &mut Vec<u8>, out: &mut Vec<u8>) -> io::Result<()> {
+    if b.len as usize > MAX_PBF_BLOB {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "PBF blob exceeds maximum allowed size"));
+    }
     raw.resize(b.len as usize, 0);
     f.read_exact_at(raw, b.at)?;
     out.clear();
     let mut pb = Pb::new(raw);
     while let Some((field, v)) = pb.next() {
         match (field, v) {
-            (1, Val::Bytes(s)) => out.extend_from_slice(s),
+            (1, Val::Bytes(s)) => {
+                if out.len().saturating_add(s.len()) > MAX_PBF_BLOB {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "uncompressed PBF blob exceeds limit"));
+                }
+                out.extend_from_slice(s);
+            }
             (3, Val::Bytes(s)) => {
-                ZlibDecoder::new(s).read_to_end(out)?;
+                let cap = MAX_PBF_BLOB.saturating_sub(out.len()) as u64;
+                ZlibDecoder::new(s).take(cap + 1).read_to_end(out)?;
+                if out.len() > MAX_PBF_BLOB {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "decompressed PBF blob exceeds limit"));
+                }
             }
             (4..=7, Val::Bytes(_)) => return Err(io::Error::other("the file is compressed with something other than zlib")),
             _ => {}

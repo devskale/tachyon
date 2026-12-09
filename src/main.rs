@@ -43,12 +43,29 @@ fn worldwide(p: &Place) -> bool {
     }
 }
 
+fn is_safe_cc(cc: &str) -> bool {
+    !cc.is_empty() && cc.len() <= 16 && cc.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn sanitize_cc(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if is_safe_cc(&lower) {
+        lower
+    } else {
+        "xx".into()
+    }
+}
+
 fn finish(b: Builder, out: &Path, stamp: &str) {
     if b.is_empty() {
         return;
     }
     let t = Instant::now();
     let cc = b.cc.clone();
+    if !is_safe_cc(&cc) {
+        eprintln!("invalid country code for shard file name: {cc:?}");
+        std::process::exit(1);
+    }
     // (a country that comes a second time in a dump that is not sorted gets a second file)
     let mut file = out.join(format!("{cc}.idx"));
     let mut part = 2;
@@ -88,10 +105,14 @@ fn build(args: &[String]) {
     }
     let threads: usize = arg(args, "--threads").and_then(|t| t.parse().ok()).unwrap_or(4);
     if let Some(pbf) = arg(args, "--pbf") {
-        let Some(cc) = arg(args, "--cc").map(|c| c.to_lowercase()) else {
+        let Some(cc) = arg(args, "--cc").map(|c| c.to_ascii_lowercase()) else {
             eprintln!("--pbf <extract.osm.pbf> needs --cc <the country's ISO code>");
             std::process::exit(2)
         };
+        if !is_safe_cc(&cc) {
+            eprintln!("--cc must be 1..16 lowercase ASCII letters, digits or '_'");
+            std::process::exit(2)
+        }
         let t = Instant::now();
         let mut b = Builder::new(&cc, text::country_langs(&cc));
         b.sources.push("OpenStreetMap (ODbL), read from the raw extract".into());
@@ -151,9 +172,7 @@ fn build(args: &[String]) {
             if seen % 5_000_000 == 0 {
                 eprintln!("{seen} objects read ({:.0} s)", t.elapsed().as_secs_f64());
             }
-            if p.cc.is_empty() {
-                p.cc = "xx".into();
-            }
+            p.cc = sanitize_cc(&p.cc);
             if only.as_ref().is_some_and(|o| !o.contains(&p.cc)) {
                 return;
             }

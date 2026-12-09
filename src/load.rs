@@ -14,6 +14,51 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+const MAX_LOAD_LINE: usize = 16 * 1024;
+const MAX_LOAD_HEADERS: usize = 128;
+const MAX_LOAD_BODY: usize = 4 * 1024 * 1024;
+
+fn read_line_limited(r: &mut impl BufRead, out: &mut String, max: usize) -> std::io::Result<usize> {
+    out.clear();
+    let mut raw = Vec::new();
+    let mut n = 0usize;
+    loop {
+        let buf = r.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if n + take > max {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP header line too long"));
+            }
+            raw.extend_from_slice(&buf[..take]);
+            r.consume(take);
+            n += take;
+            break;
+        }
+        let take = buf.len();
+        if n + take > max {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP header line too long"));
+        }
+        raw.extend_from_slice(buf);
+        r.consume(take);
+        n += take;
+    }
+    *out = String::from_utf8_lossy(&raw).into_owned();
+    Ok(n)
+}
+
+fn drain_exact(r: &mut impl Read, mut n: usize) -> std::io::Result<()> {
+    let mut scratch = [0u8; 8192];
+    while n > 0 {
+        let want = n.min(scratch.len());
+        r.read_exact(&mut scratch[..want])?;
+        n -= want;
+    }
+    Ok(())
+}
+
 /// One request on a kept connection. Returns the status, the size of the body, and whether the server closes the
 /// connection after it (`Connection: close`).
 fn ask(conn: &mut BufReader<TcpStream>, host: &str, path: &str) -> std::io::Result<(u16, usize, bool)> {
@@ -21,18 +66,22 @@ fn ask(conn: &mut BufReader<TcpStream>, host: &str, path: &str) -> std::io::Resu
     conn.get_mut().write_all(req.as_bytes())?;
     let mut line = String::new();
     let (mut length, mut chunked, mut close) = (None, false, false);
-    if conn.read_line(&mut line)? == 0 {
+    if read_line_limited(conn, &mut line, MAX_LOAD_LINE)? == 0 {
         return Err(std::io::ErrorKind::UnexpectedEof.into());
     }
     let status = line.split_whitespace().nth(1).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+    let mut headers = 0usize;
     loop {
-        line.clear();
-        if conn.read_line(&mut line)? == 0 {
+        if read_line_limited(conn, &mut line, MAX_LOAD_LINE)? == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let l = line.trim_end();
         if l.is_empty() {
             break;
+        }
+        headers += 1;
+        if headers > MAX_LOAD_HEADERS {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too many HTTP response headers"));
         }
         if let Some((k, v)) = l.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
@@ -44,22 +93,28 @@ fn ask(conn: &mut BufReader<TcpStream>, host: &str, path: &str) -> std::io::Resu
             }
         }
     }
-    let mut total = 0;
+    let mut total = 0usize;
     if chunked {
         loop {
-            line.clear();
-            conn.read_line(&mut line)?;
-            let n = usize::from_str_radix(line.trim(), 16).unwrap_or(0);
-            let mut buf = vec![0u8; n + 2];
-            conn.read_exact(&mut buf)?;
+            if read_line_limited(conn, &mut line, MAX_LOAD_LINE)? == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let sz = line.split(';').next().unwrap_or("").trim();
+            let n = usize::from_str_radix(sz, 16).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad chunk size"))?;
+            if n > MAX_LOAD_BODY || total.saturating_add(n) > MAX_LOAD_BODY {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP response body exceeds limit"));
+            }
+            drain_exact(conn, n + 2)?;
             if n == 0 {
                 break;
             }
             total += n;
         }
     } else if let Some(n) = length {
-        let mut buf = vec![0u8; n];
-        conn.read_exact(&mut buf)?;
+        if n > MAX_LOAD_BODY {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP response body exceeds limit"));
+        }
+        drain_exact(conn, n)?;
         total = n;
     }
     Ok((status, total, close))

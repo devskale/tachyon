@@ -754,7 +754,67 @@ impl Shard {
         let (o, l) = sec[Sec::Meta as usize];
         let meta: Meta = serde_json::from_slice(&map[o..o + l]).map_err(|e| format!("{}: {e}", path.display()))?;
         let (n_ents, n_words) = (meta.entries as u32, meta.words as u32);
-        Ok(Shard { map, sec, meta, n_ents, n_words, ident })
+        let shard = Shard { map, sec, meta, n_ents, n_words, ident };
+        shard.validate_tables(path)?;
+        Ok(shard)
+    }
+    /// Verifies that every offset table in the shard is monotonic, within its data section, and matches `meta`
+    /// counts, so a truncated or malformed shard is rejected on open instead of panicking on queries.
+    fn validate_tables(&self, path: &Path) -> Result<(), String> {
+        let check_u32 = |name: &str, off_sec: Sec, data_sec: Sec, min_len: usize| -> Result<(), String> {
+            let offs: &[u32] = cast(self.s(off_sec));
+            let dlen = self.s(data_sec).len();
+            if offs.len() < min_len {
+                return Err(format!("{}: {name} truncated ({} < {min_len})", path.display(), offs.len()));
+            }
+            if offs.is_empty() {
+                return Ok(());
+            }
+            let mut prev = 0u32;
+            for &v in offs {
+                if v < prev || (v as usize) > dlen {
+                    return Err(format!("{}: {name} has out-of-bounds or non-monotonic offset ({v} vs {prev}/{dlen})", path.display()));
+                }
+                prev = v;
+            }
+            Ok(())
+        };
+        let nw = self.n_words as usize;
+        let ne = self.n_ents as usize;
+        if cast::<u64>(self.s(Sec::DictMask)).len() < nw
+            || cast::<u64>(self.s(Sec::DictPairs)).len() < nw
+            || self.s(Sec::DictLen).len() < nw
+        {
+            return Err(format!("{}: word metadata sections shorter than meta.words ({nw})", path.display()));
+        }
+        check_u32("PostOff", Sec::PostOff, Sec::PostData, if nw > 0 { nw + 1 } else { 0 })?;
+        check_u32("AdmOff", Sec::AdmOff, Sec::AdmData, 0)?;
+        check_u32("AdmMemOff", Sec::AdmMemOff, Sec::AdmMem, 0)?;
+        check_u32("ClsOff", Sec::ClsOff, Sec::ClsData, 0)?;
+        check_u32("StrBlocks", Sec::StrBlocks, Sec::StrData, 0)?;
+        check_u32("DictBlocks", Sec::DictBlocks, Sec::DictData, 0)?;
+        let n_grid = cast::<u32>(self.s(Sec::GridKeys)).len();
+        check_u32("GridOff", Sec::GridOff, Sec::GridData, if n_grid > 0 { n_grid + 1 } else { 0 })?;
+        let ent_blocks: &[u64] = cast(self.s(Sec::EntBlocks));
+        let need_blocks = ne.div_ceil(ENT_BLOCK);
+        let ent_len = self.s(Sec::EntData).len() as u64;
+        if ent_blocks.len() < need_blocks {
+            return Err(format!("{}: EntBlocks truncated ({} < {need_blocks})", path.display(), ent_blocks.len()));
+        }
+        let mut prev_eb = 0u64;
+        for &v in ent_blocks {
+            if v < prev_eb || v > ent_len {
+                return Err(format!("{}: EntBlocks offset out of bounds ({v} > {ent_len})", path.display()));
+            }
+            prev_eb = v;
+        }
+        let geom_len = self.s(Sec::GeomData).len();
+        for &entry in cast::<u64>(self.s(Sec::GeomOff)) {
+            if (entry & 0xffff_ffff) as usize > geom_len {
+                return Err(format!("{}: GeomOff offset out of bounds", path.display()));
+            }
+        }
+        Ok(())
     }
     /// Bytes of the sections of a warm level (0 or 1).
     pub fn level_bytes(&self, level: u8) -> usize {

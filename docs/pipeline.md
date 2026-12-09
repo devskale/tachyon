@@ -1,6 +1,14 @@
-# Where the data comes from
+# Data sources & build pipeline
 
-Tachyon builds one shard per country. A shard can be fed from three kinds of source, alone or together.
+Tachyon compiles one read-only `.idx` shard per country (plus an optional `world.idx` for globally known places). You can feed the builder from three sources, alone or combined.
+
+## Choosing a data source
+
+| Source | Best for | Build speed & RAM | Ranking quality | External dependency |
+| --- | --- | --- | --- | --- |
+| **Photon JSON dump** (`--dump`) | Planet or country builds with Wikipedia importance | Planet: ~22 min, <= 5.6 GB RAM | Best (includes Nominatim address hierarchy + Wikipedia importance) | Weekly GraphHopper dump |
+| **Raw `.osm.pbf`** (`--pbf`) | Independent builds straight from OSM extracts | Country: seconds to minutes | Good (tag-based importance; no Wikipedia link counts) | Geofabrik or OSM planet `.pbf` |
+| **Address register** (`--register-at`) | Maximum house-number completeness (Austria) | Adds seconds on top of OSM | Official house numbers merged with OSM streets | Open BEV CSV download (CC BY 4.0) |
 
 ## OpenStreetMap through a Photon dump
 
@@ -40,7 +48,7 @@ Memory holds the needed node ids with their coordinates (16 bytes each) and the 
 
 What this lane lacks is Nominatim's judgement: importance is estimated from the tags (kind of place, population,
 a Wikidata entry) and not from Wikipedia's link counts, address interpolation lines are skipped, and a place node
-is not linked to its boundary. docs/benchmark.md has the measured difference on Austria.
+is not linked to its boundary. [docs/benchmark.md](benchmark.md) has the measured difference on Austria.
 
 ## Address registers
 
@@ -67,7 +75,24 @@ A shard built from OpenStreetMap is a derived database under the
 share the shard under the ODbL if you hand it on. A shard with register data also carries that register's
 attribution. `tachyon info` and `/health` list a shard's sources.
 
-## Updates
+## Zero-downtime updates
 
-A shard is rebuilt from a fresh export and swapped in: the server sees the new file within 30 seconds, opens it
-beside the old one and switches without a restart. There are no incremental updates. docs/benchmark.md has the measured build times.
+Tachyon does not perform incremental in-place writes. Instead, rebuild one country shard (or the whole planet) into a staging location and swap it atomically. `tachyon serve` checks `--data` every 30 seconds, detects changed files by inode/mtime, warms only the new shards within available memory headroom, and switches traffic without dropping requests.
+
+**Option 1: swap a single country shard atomically**
+
+```sh
+zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | tachyon build --dump - --out /var/lib/geocoder/staging
+mv /var/lib/geocoder/staging/at.idx /var/lib/geocoder/world/at.idx
+```
+
+**Option 2: swap a full planet directory via symlink**
+
+```sh
+# Point tachyon serve at --data /var/lib/geocoder/current
+zstd -dc photon-dump-planet-1.0-latest.jsonl.zst | tachyon build --dump - --out /var/lib/geocoder/world-2026-12-16 --world
+ln -sfn /var/lib/geocoder/world-2026-12-16 /var/lib/geocoder/current.next
+mv -Tf /var/lib/geocoder/current.next /var/lib/geocoder/current
+```
+
+Always build into a separate directory on the same filesystem so `mv` is atomic and `tachyon serve` never opens a half-written file. [docs/benchmark.md](benchmark.md) has the measured build times and live-swap latency.

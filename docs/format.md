@@ -4,14 +4,39 @@ A shard is one read-only file for one country (`at.idx`, `de.idx`), or `world.id
 everywhere. The server maps it into memory and reads it in place. Nothing is parsed when it opens, so opening
 takes milliseconds, and the operating system keeps in memory only the pages searches touch.
 
-All numbers are little-endian. Every section starts on an 8-byte boundary.
-
 ## Layout
 
-| Part | Content |
-| --- | --- |
-| Header | 8 bytes magic `TACHYON\x03`, the number of sections, then per section its id, offset and length (8 bytes each) |
-| Sections | in any order, found through the header |
+```text
++-------------------------------------------------------------------+
+| Header: magic "TACHYON\x03" (8 B) | n_sections (u64) | directory  |
+|   Each directory entry: section id (u64), offset (u64), len (u64) |
++-------------------------------------------------------------------+
+| Hot routing sections (kept in RAM):                               |
+|   Meta (JSON), Coverage (8 KB bitmap), WordBloom (~1.25 B/word)   |
++-------------------------------------------------------------------+
+| Dictionary & typo-scan sections:                                  |
+|   Words (front-coded), Word masks (8 B), Word pairs (8 B),        |
+|   Word lengths (1 B), Sounds (DE phonetic), Prefix entries        |
++-------------------------------------------------------------------+
+| Inverted index & spatial grid:                                    |
+|   Postings + offsets (rank-ordered), Places + Place words +       |
+|   Place members, Classes, Grid (0.01 deg cells)                   |
++-------------------------------------------------------------------+
+| Payload sections (read only for surviving candidates):            |
+|   Entries + Entry blocks, House numbers, Street lines (reverse),  |
+|   Translated names, Strings (front-coded)                         |
++-------------------------------------------------------------------+
+```
+
+All numbers are little-endian. Every section starts on an 8-byte boundary. `Shard::open` validates section bounds, metadata lengths, and every offset table before a shard is accepted for serving.
+
+## How one query walks a shard
+
+1. **Shard routing (`World::guess`):** Each country shard checks its compact `WordBloom` (and `Coverage` bitmap when a map view is given) in RAM so irrelevant countries never page their dictionaries from disk.
+2. **Word expansion (`Words`, `Word masks`, `Word pairs`, `Word lengths`):** Exact and prefix lookups binary-search the front-coded `Words` blocks. When typos are needed, SIMD (AVX2 + POPCNT) filters candidate dictionary words by length, 64-bit letter mask and 64-bit letter-pair mask before any edit distance runs.
+3. **Candidate gathering (`Postings`, `Place members`, `Grid`):** Search starts from the rarest query word (and nearby grid cells when a map view is given). Because every list is stored in entry-rank order, capped walks naturally see the highest-importance candidates first.
+4. **Scoring (`Entries`, `Places`, `House numbers`):** Each candidate entry is decoded by varint word IDs without touching display strings. Town/district/state tokens are checked via its shared `Places` tuple, and house numbers are scanned linearly in a few bytes per street.
+5. **Formatting (`Strings`, `Translated names`):** Only the top `limit` winners decode their display strings and optional language-specific names into GeoJSON.
 
 ## Encodings used throughout
 

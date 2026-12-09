@@ -1,15 +1,24 @@
 # Tachyon against Photon
 
-Measured on 7 December 2026 on one desktop machine (32 threads, 62 GB of memory, NVMe disk, Linux), with
-Photon 1.3.0 as GraphHopper ships it and OpenStreetMap as exported on 6 December 2026. How the questions are made
-and judged, and how to run all of it again with one command, is in [bench/README.md](../bench/README.md). The
-raw numbers are in `bench/results/`.
+This document is a chronological benchmark log tracking Tachyon from its initial prototype (7 December 2026) through the current **Format v3 (`TACHYON\x03`)** release. Every measurement ran on one machine (32 threads, 62 GB RAM, NVMe SSD, Linux) against Photon 1.3.0 (plus Nominatim 5.3.3, Pelias and Typesense 30.2 in the five-engine regional suite) using the same OpenStreetMap export. How the query sets are built and judged is documented in [bench/README.md](../bench/README.md); raw JSON/CSV outputs live in `bench/results/`.
 
-Both engines index the same export. Tachyon builds its shards from GraphHopper's JSON dump; Photon runs the
-ready database GraphHopper builds from the same Nominatim (a few days older: 1 December), or for Greece its own
-import of the very same dump. Each engine is started fresh, at the same priority, and asked by the same client.
+## Latest results at a glance (`TACHYON\x03`)
 
-## The short version
+Jump directly to the current numbers (the sections below preserve earlier baseline runs for comparison):
+
+- **[Format v3 sealed accuracy](#sealed-sets-2026-12-08-found-first-alone-and-planet):** Austria **92.9 %** (+7.5 pts vs Photon), Germany **92.5 %** (+8.1 pts), Greece **93.6 %** (+3.4 pts, behind in none), Japan **92.7 %** (+12.8 pts, behind in none), 9-country neighbours **92.6 %** (+8.0 pts). *(In `v0.1.2`, query-time compound suffix splitting lifted AT to **93.4 %** and DE to **92.8 %**; see [CHANGELOG.md](../CHANGELOG.md).)*
+- **[Format v3 planet load (8 GB & 2 GB RAM caps)](#planet-load-8-gb-cap-and-2-gb-low-ram-cap-cpus-0-7-256-connections-open-loop):** Full planet (220 shards + `world.idx`, **9.57 GiB** vs 98.3 GB for Photon) sustains **3,250 req/s** under an 8 GB RAM cap (1.54 ms p50 / 10.18 ms p99, 0 errors; Photon < 50 req/s) and **625 req/s** under a hard **2 GB RAM cap** (1.67 ms p50, 0 OOMs).
+- **[Reverse geocoding](#reverse-geocoding-seed-8-found-first--in-first-three):** Austria **75.8 %** vs Photon 56.9 % (+18.9 pts), Greece **74.5 %** vs 60.2 % (+14.3 pts).
+- **[Five-engine regional comparison](#the-full-measurement-after-the-fixes-2026-12-09):** Tachyon 92.5 % / >= 3,000 req/s vs Photon 84.4 % / 50-100 req/s, Nominatim 64.2 % / 200 req/s, Pelias 63.6 % / 200 req/s, Typesense 61.2 % / < 25 req/s.
+- **[Where Photon is still better](#where-photon-is-better)** and **[What these numbers do not say](#what-these-numbers-do-not-say)**.
+
+---
+
+## Initial baseline (7 December 2026)
+
+Both engines index the same export (6 December 2026). Tachyon builds its shards from GraphHopper's JSON dump; Photon runs the ready database GraphHopper builds from the same Nominatim (1 December), or for Greece its own import of the very same dump. Each engine is started fresh, at the same priority, and asked by the same client.
+
+### The short version (initial baseline)
 
 - **Size and speed.** Tachyon's index is 7 to 20 times smaller on disk and uses 9 to 47 times less memory. It
   starts in 5 to 100 ms (Photon: 2.8 to 3.6 s) and answers a keystroke 6 to 15 times faster at the median. With

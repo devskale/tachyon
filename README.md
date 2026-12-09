@@ -119,7 +119,7 @@ tachyon build --pbf austria-latest.osm.pbf --cc at --out shards
 5. **Simplified street polylines.** Streets store compact polylines indexed across grid cells for accurate, sub-millisecond `/reverse` lookups along long roads.
 6. **Zero-downtime hot-swap.** Drop fresh `.idx` files into `--data`. Tachyon detects changes within 30 seconds, warms only the new shards within available headroom, and swaps them in atomically without a restart.
 
-Supported query types include abbreviations (`Mariahilfer Str 120`), compound words (`mariahilferstrasse`), live prefixes (`stephansp`), typos (`Innsbruk`), German phonetics (`Daliastraße`), house number ranges (`Hauptstraße 14`), POI categories (`Apotheke`, `pharmacy`), cross-script transliteration (`athina`, `beograd`) and Japanese block addresses (`丸の内1-9-1`, `東京タ`).
+Supported query types include abbreviations (`Mariahilfer Str 120`, `350 N State St`, `350 NW Glisan St`), compound and half-hyphenated words (`mariahilferstrasse`, `Maria Theresienstraße`, `Franz Josefskai`), spaced house-number letters (`Mariahilfer Str 12 a`), live prefixes (`stephansp`), typos (`Innsbruk`), German phonetics (`Daliastraße`), house number ranges (`Hauptstraße 14`), POI categories (`Apotheke`, `pharmacy`), cross-script transliteration (`athina`, `beograd`) and Japanese block addresses (`丸の内1-9-1`, `東京タ`).
 
 Full binary specification: [docs/format.md](docs/format.md). Data sources and build pipeline: [docs/pipeline.md](docs/pipeline.md).
 
@@ -129,23 +129,52 @@ Full binary specification: [docs/format.md](docs/format.md). Data sources and bu
 
 Point any existing Photon client at Tachyon without changing request or response parsing. No query is ever logged.
 
-- **`GET /api`** takes `q`, `lat`, `lon`, `zoom`, `limit`, `lang` (`en`, `de`, `fr`, `it`), `bbox`, `osm_tag`, `layer` and `session`. Answers with Photon GeoJSON (`Accept-Encoding: gzip` cuts wire size by ~75 %). Response header `X-Shards` lists queried shards.
-- **`GET /reverse`** takes `lon`, `lat`, `limit`, `radius`, `lang`, `osm_tag` and `layer`. Returns the nearest house, POI, street or place.
-- **`GET /structured`** takes `street`, `housenumber`, `postcode`, `city`, `district`, `county`, `state` and `countrycode`.
-- **`GET /status`** returns service status and newest shard `import_date`.
-- **`GET /health`** returns `503` while hot sections warm and `200` once ready, plus shard inventory and recent latency percentiles.
-- **`GET /metrics`** exposes Prometheus counters and histograms (`tachyon_requests_total`, per-stage CPU seconds, shed counts, shard hits).
+### Endpoints
 
-Key `tachyon serve` flags: `--data <path>`, `--listen <addr>` (default `127.0.0.1:8789`), `--workers <n>` (default CPU count), `--io-workers <n>` (extra workers enabled automatically while warming or under page-fault pressure), `--warm <cc,...>` / `--no-warm`, `--expand-cache-mb <n>` (default `32`), `--queue-ms <n>` (default `250`; overload shedding with `503` + `Retry-After`, and `session=` replaces older queued keystrokes with `429`).
+| Endpoint | Key parameters | What it returns |
+| --- | --- | --- |
+| `GET /api` | `q`, `lat`, `lon`, `zoom`, `limit`, `lang` (`en`, `de`, `fr`, `it`), `bbox`, `osm_tag`, `layer`, `session` | Photon GeoJSON (`Accept-Encoding: gzip` cuts wire size by ~75 %). `X-Shards` lists queried shards. |
+| `GET /reverse` | `lon`, `lat`, `limit`, `radius`, `lang`, `osm_tag`, `layer` | Nearest house, POI, street or place in Photon GeoJSON. |
+| `GET /structured` | `street`, `housenumber`, `postcode`, `city`, `district`, `county`, `state`, `countrycode` | Structured address lookup in Photon GeoJSON. |
+| `GET /status` | none | Service status and newest shard `import_date`. |
+| `GET /health` | none | `503` while hot sections warm, `200` once ready, with shard list and recent latency percentiles. |
+| `GET /metrics` | none | Prometheus counters and histograms (`tachyon_requests_total`, per-stage CPU seconds, shed counts, shard hits). |
+
+### Server flags (`tachyon serve`)
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--data <path>` | required | Directory of `.idx` shards (or a single `.idx` file). |
+| `--listen <addr>` | `127.0.0.1:8789` | Bind address. Put a reverse proxy (Caddy, nginx) in front for TLS and rate limiting. |
+| `--workers <n>` | CPU count | Worker threads serving queries. |
+| `--io-workers <n>` | same as `--workers` | Extra workers enabled automatically while warming or under page-fault pressure. |
+| `--warm <cc,...>` / `--no-warm` | warm all | Pre-read hot sections of the named countries first (e.g. `--warm at,de,ch`), or disable background warming. |
+| `--expand-cache-mb <n>` | `32` | Memory budget for cached typo/word expansions. |
+| `--answer-cache-mb <n>` | `0` | Optional in-memory response cache (`0` disables it). |
+| `--queue-ms <n>` | `250` | Overload shedding threshold: queued work past this wait returns `503` with `Retry-After`; `session=` supersedes older queued keystrokes with `429`. |
+
+### CLI commands
+
+| Command | Purpose |
+| --- | --- |
+| `tachyon build` | Build `.idx` shards from a Photon JSON dump (`--dump`), a raw `.osm.pbf` (`--pbf`), and optional `--register-at`. |
+| `tachyon serve` | Run the HTTP server with automatic 30-second hot-swap detection on `--data`. |
+| `tachyon query` | Run one forward query from the terminal (`--data`, `--at lon,lat`, `--zoom`, `--limit`, `--json`). |
+| `tachyon reverse` | Run one reverse lookup from the terminal (`--data`, `--at lon,lat`). |
+| `tachyon info` | Print shard counts, data dates, disk sizes and (`--sections`) per-section breakdown. |
+| `tachyon check` | Run a tab-separated expectation file against local shards (`--expect <file>`). |
+| `tachyon load` | Built-in HTTP load generator (`--at host:port`, `--paths` or `--schedule`). |
 
 ---
 
 ## Where Photon is still ahead
 
-- **Three small sealed subcategories:** Germany complete addresses (400 vs 395 of 400), Austria streets without a map position (398 vs 390) and Austria objects on the map (396 vs 386). Greece and Japan are ahead or level in every category.
+- **Three small sealed subcategories:** Germany complete addresses (400 vs 397 of 400), Austria streets without a map position (398 vs 390) and Austria objects on the map (396 vs 386). Greece and Japan are ahead or level in every category.
 - **Austrian reverse house-level precision:** 91 vs 77 of 110 (Tachyon leads Greece houses 62 vs 59 and leads overall reverse accuracy by +14 to +19 points).
 - **Continuous minute-by-minute updates:** Photon follows OpenStreetMap continuously through Nominatim. Tachyon rebuilds country shards from fresh exports and hot-swaps them live without a restart.
-- **Production tenure:** Photon has been battle-tested in production for years. Tachyon is `0.1.0`.
+- **Production tenure:** Photon has been battle-tested in production for years. Tachyon is young (`0.1.x`).
+
+See [CHANGELOG.md](CHANGELOG.md) for release-by-release benchmarks and fixes, and [SECURITY.md](SECURITY.md) for security reporting.
 
 ---
 

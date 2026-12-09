@@ -3,6 +3,20 @@
 Two things are measured: whether an engine finds what was asked for, and how long it takes. Everything needed to
 repeat it is in this folder.
 
+## Scripts at a glance
+
+| Script | What it does |
+| --- | --- |
+| `make_queries.py` | Draws random forward-search sets (addresses, streets, POIs, places, half-typed, typos, transliterations, kinds) from a Photon dump. |
+| `make_reverse.py` | Draws reverse-geocoding point sets from a Photon dump. |
+| `add_views.py` | Attaches realistic map views (`near`, `on the map`, `country`, `far`) to every question in a set. |
+| `run.py` | Sends questions (and optional keystrokes) to one or more Photon-compatible HTTP engines, scores Top-1/Top-3/MRR and computes paired McNemar 95 % intervals. |
+| `bench.sh` | Runs a single-country head-to-head (start time, quality, keystrokes, load ladder, memory) for Tachyon vs Photon. |
+| `load.py` / `load_report.py` | Open-loop multi-session typing load test inside a cgroup `MemoryMax` scope (`cold`, `steps`, `burst`, `soak`, `update`, `restart`). |
+| `same.py` | Byte-for-byte regression check comparing two Tachyon binaries on every keystroke of the dev view sets. |
+| `conformance.py` | Compares Photon HTTP API parameters and response fields against Photon 1.3.0. |
+| `compare.sh` / `final.sh` | Runs the regional five-engine comparison (Tachyon, Photon, Nominatim, Pelias, Typesense) and full sealed suites. |
+
 ## The questions
 
 | Set | What | How it was made |

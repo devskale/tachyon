@@ -839,7 +839,11 @@ impl Shard {
                     return done;
                 }
                 let n = (end - at).min(PIECE).min(*budget);
-                if self.map.advise_range(memmap2::Advice::PopulateRead, at, n).is_err() {
+                #[cfg(target_os = "linux")]
+                let populated = self.map.advise_range(memmap2::Advice::PopulateRead, at, n).is_ok();
+                #[cfg(not(target_os = "linux"))]
+                let populated = false;
+                if !populated {
                     let _ = self.map.advise_range(memmap2::Advice::WillNeed, at, n);
                     let mut sum = 0u8;
                     for p in (at..at + n).step_by(4096) {

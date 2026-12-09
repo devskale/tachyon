@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-09)
+
+- **macOS build fix:** Gate Linux-only `memmap2::Advice::PopulateRead` behind `#[cfg(target_os = "linux")]` in `Shard::warm` so `aarch64-apple-darwin` (Apple Silicon) builds cleanly alongside `linux-x86_64-musl` and `linux-aarch64-musl` with prebuilt tarballs + `SHA256SUMS` attached to GitHub Releases.
+
 ## 0.1.4 (2026-12-09)
 
 HTTP server DoS hardening, optional `--cors-origin` support, multi-house reverse geocoding, and automated prebuilt release binaries.

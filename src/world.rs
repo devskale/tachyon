@@ -404,6 +404,7 @@ impl World {
                         && crate::text::split_suffix(w, s.meta.langs).is_some_and(|(st, sf)| {
                             s.may_have_word(st) && if k + 1 == n { s.may_have_prefix(sf) } else { s.may_have_word(sf) }
                         }))
+                    || crate::text::directional_alt(w, s.meta.langs).is_some_and(|alt| s.may_have_word(alt))
             });
             if !may_have {
                 continue;
@@ -427,6 +428,7 @@ impl World {
                                     dict.find(sf).is_some()
                                 }
                         }))
+                    || crate::text::directional_alt(w, s.meta.langs).is_some_and(|alt| dict.find(alt).is_some())
             });
             if all {
                 known.push((s.meta.entries, i));

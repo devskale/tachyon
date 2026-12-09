@@ -231,3 +231,52 @@ fn hyphenated_streets_typed_without_hyphens() {
         assert_eq!(first(&w, q, None), "Maria-Theresien-Straße Wien", "{q}");
     }
 }
+
+#[test]
+fn english_abbreviated_street_directionals() {
+    let us_dump = r#"{"type":"NominatimDumpFile","content":{"version":"0.1.0","generator":"test","data_timestamp":"2026-01-01T00:00:00+00:00","features":{"sorted_by_country":true}}}
+{"type":"CountryInfo","content":[{"country_code":"us","name":{"name":"United States"}}]}
+{"type":"Place","content":[{"object_type":"N","object_id":101,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.6,"name":{"name":"Salt Lake City"},"address":{"state":"Utah"},"country_code":"us","centroid":[-111.891,40.7608]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":102,"osm_key":"highway","osm_value":"secondary","address_type":"street","importance":0.35,"name":{"name":"South State Street"},"address":{"city":"Salt Lake City","state":"Utah"},"postcode":"84111","country_code":"us","centroid":[-111.888,40.761]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":103,"osm_key":"place","osm_value":"house","address_type":"house","importance":0.0,"housenumber":"350","address":{"street":"South State Street","city":"Salt Lake City","state":"Utah"},"postcode":"84111","country_code":"us","centroid":[-111.888,40.761]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":104,"osm_key":"highway","osm_value":"secondary","address_type":"street","importance":0.30,"name":{"name":"North State Street"},"address":{"city":"Salt Lake City","state":"Utah"},"postcode":"84103","country_code":"us","centroid":[-111.888,40.777]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":105,"osm_key":"place","osm_value":"house","address_type":"house","importance":0.0,"housenumber":"350","address":{"street":"North State Street","city":"Salt Lake City","state":"Utah"},"postcode":"84103","country_code":"us","centroid":[-111.888,40.777]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":106,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.6,"name":{"name":"Portland"},"address":{"state":"Oregon"},"country_code":"us","centroid":[-122.6765,45.5231]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":107,"osm_key":"highway","osm_value":"secondary","address_type":"street","importance":0.30,"name":{"name":"Southwest Glisan Street"},"address":{"city":"Portland","state":"Oregon"},"postcode":"97209","country_code":"us","centroid":[-122.675,45.526]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":108,"osm_key":"place","osm_value":"house","address_type":"house","importance":0.0,"housenumber":"350","address":{"street":"Southwest Glisan Street","city":"Portland","state":"Oregon"},"postcode":"97209","country_code":"us","centroid":[-122.675,45.526]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":109,"osm_key":"highway","osm_value":"secondary","address_type":"street","importance":0.25,"name":{"name":"Northwest Glisan Street"},"address":{"city":"Portland","state":"Oregon"},"postcode":"97209","country_code":"us","centroid":[-122.675,45.527]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":110,"osm_key":"place","osm_value":"house","address_type":"house","importance":0.0,"housenumber":"350","address":{"street":"Northwest Glisan Street","city":"Portland","state":"Oregon"},"postcode":"97209","country_code":"us","centroid":[-122.675,45.527]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":111,"osm_key":"highway","osm_value":"residential","address_type":"street","importance":0.30,"name":{"name":"Avenue N"},"address":{"city":"Brooklyn","state":"New York"},"postcode":"11230","country_code":"us","centroid":[-73.95,40.62]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":112,"osm_key":"highway","osm_value":"residential","address_type":"street","importance":0.30,"name":{"name":"North Avenue"},"address":{"city":"Brooklyn","state":"New York"},"postcode":"11230","country_code":"us","centroid":[-73.95,40.63]}]}
+"#;
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-us-dir", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut countries = std::collections::BTreeMap::new();
+    let mut b = Builder::new("us", text::country_langs("us"));
+    dump::read(us_dump.as_bytes(), 2, |ev| match ev {
+        dump::Event::Header(_) => {}
+        dump::Event::Countries(c) => countries.extend(c),
+        dump::Event::Place(p) => {
+            b.countries.entry(p.cc.clone()).or_insert_with(|| countries[&p.cc].clone());
+            b.add(&p);
+        }
+    })
+    .unwrap();
+    b.finish(&dir.join("us.idx"), "test").unwrap();
+    let w = World::open(&dir).unwrap();
+    for q in [
+        "350 N State St Salt Lake City",
+        "Salt Lake City, 350 N State St",
+        "350 N. State St Salt Lake City",
+        "350 State St N Salt Lake City",
+        "350 North State St Salt Lake City",
+    ] {
+        assert_eq!(first(&w, q, None), "North State Street 350 Salt Lake City", "{q}");
+    }
+    assert_eq!(first(&w, "N State St Salt Lake City", None), "North State Street Salt Lake City");
+    for q in ["350 NW Glisan St Portland", "350 Northwest Glisan St Portland"] {
+        assert_eq!(first(&w, q, None), "Northwest Glisan Street 350 Portland", "{q}");
+    }
+    // Literal single-letter street names still beat expanded directionals
+    assert_eq!(first(&w, "Avenue N Brooklyn", None), "Avenue N Brooklyn");
+}

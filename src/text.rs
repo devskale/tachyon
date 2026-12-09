@@ -152,6 +152,35 @@ const ABBR_EN: &[(&str, &str)] = &[
     ("mount", "mt"),
     ("station", "stn"),
 ];
+/// English cardinal and intercardinal directional aliases (`n` <-> `north`, `nw` <-> `northwest`, etc.).
+/// Expanded at query time rather than folded at index time so existing shards work without rebuilding,
+/// `'s` possessives stay separate from `south`, and literal letter streets (`Avenue N`, `E Street`) keep
+/// exact priority over `North`/`East`.
+pub const DIR_EN: &[(&str, &str)] = &[
+    ("n", "north"),
+    ("s", "south"),
+    ("e", "east"),
+    ("w", "west"),
+    ("ne", "northeast"),
+    ("nw", "northwest"),
+    ("se", "southeast"),
+    ("sw", "southwest"),
+];
+
+pub fn directional_alt(w: &str, langs: u32) -> Option<&'static str> {
+    if langs & EN == 0 || w.len() > 9 {
+        return None;
+    }
+    for &(short, long) in DIR_EN {
+        if w == short {
+            return Some(long);
+        }
+        if w == long {
+            return Some(short);
+        }
+    }
+    None
+}
 const ABBR_FR: &[(&str, &str)] = &[
     ("avenue", "av"),
     ("boulevard", "bd"),
@@ -210,6 +239,13 @@ pub fn prefix_alts(w: &str, langs: u32) -> Vec<&'static str> {
         for (from, to) in t {
             if from.len() > w.len() && from.starts_with(w) && !to.starts_with(w) && !out.contains(to) {
                 out.push(*to);
+            }
+        }
+    }
+    if langs & EN != 0 {
+        for &(short, long) in DIR_EN {
+            if long.len() > w.len() && long.starts_with(w) && !short.starts_with(w) && !out.contains(&short) {
+                out.push(short);
             }
         }
     }
@@ -348,19 +384,37 @@ pub fn parse(q: &str) -> Parsed {
     let q = normalize_numbers(q);
     let mut out = Parsed::default();
     for seg in q.split([',', ';']) {
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
         let mut attach_letter = false;
-        for raw in seg.split_whitespace() {
+        let mut seg_has_text = false;
+        for (idx, &raw) in tokens.iter().enumerate() {
             let t = raw.trim_matches(|c: char| !c.is_alphanumeric());
             if t.is_empty() {
                 attach_letter = false;
                 continue;
             }
             if attach_letter && raw.len() == 1 && raw.as_bytes()[0].is_ascii_alphabetic() {
-                if let Some((num, _)) = out.nums.last_mut() {
-                    num.push(raw.as_bytes()[0].to_ascii_lowercase() as char);
+                let is_dir = matches!(raw.as_bytes()[0].to_ascii_lowercase(), b'n' | b's' | b'e' | b'w');
+                let alpha_after = if is_dir {
+                    tokens[idx + 1..]
+                        .iter()
+                        .map(|s| s.trim_matches(|c: char| !c.is_alphanumeric()))
+                        .take_while(|s| !s.is_empty() && s.chars().next().is_some_and(char::is_alphabetic))
+                        .count()
+                } else {
+                    0
+                };
+                // Keep cardinal directionals (N/S/E/W) separate when followed by street words ("350 N State St",
+                // "Salt Lake City, 350 N State St"), while preserving European house-number suffixes ("12 e",
+                // "12 e, Wien", "Hauptstraße 12 e Wien", "12 A Hauptstraße").
+                let directional_prefix = is_dir && ((!seg_has_text && alpha_after >= 1) || alpha_after >= 2);
+                if !directional_prefix {
+                    if let Some((num, _)) = out.nums.last_mut() {
+                        num.push(raw.as_bytes()[0].to_ascii_lowercase() as char);
+                    }
+                    attach_letter = false;
+                    continue;
                 }
-                attach_letter = false;
-                continue;
             }
             attach_letter = false;
             if t.starts_with(|c: char| c.is_ascii_digit()) {
@@ -377,6 +431,7 @@ pub fn parse(q: &str) -> Parsed {
                     if part.chars().count() >= 2 && part.chars().all(char::is_alphabetic) {
                         out.text.push_str(part);
                         out.text.push(' ');
+                        seg_has_text = true;
                         attach_letter = false;
                     }
                 }
@@ -394,10 +449,12 @@ pub fn parse(q: &str) -> Parsed {
                 out.nums.push((crate::build::norm_num(num), lead));
                 out.text.push_str(&t[..cs[k].0]);
                 out.text.push(' ');
+                seg_has_text = true;
                 continue;
             }
             out.text.push_str(raw);
             out.text.push(' ');
+            seg_has_text = true;
         }
     }
     out
@@ -759,6 +816,25 @@ mod tests {
         let p = parse("Hauptstraße 12 a. M.");
         assert_eq!(p.nums, vec![("12".to_string(), 2)]);
         assert_eq!(words(&p.text, DE), vec!["hauptstrasse", "a", "m"]);
+        // cardinal directional prefixes after house numbers stay text ("350 N State St"), while trailing
+        // house-number letters ("Hauptstraße 12 e", "12 e, Wien", "Hauptstraße 12 e Wien") still attach
+        let p = parse("350 N State St Salt Lake City");
+        assert_eq!(p.nums, vec![("350".to_string(), 3)]);
+        assert_eq!(words(&p.text, EN), vec!["n", "state", "st", "salt", "lake", "city"]);
+        let p = parse("Salt Lake City, 350 N State St");
+        assert_eq!(p.nums, vec![("350".to_string(), 3)]);
+        assert_eq!(words(&p.text, EN), vec!["salt", "lake", "city", "n", "state", "st"]);
+        let p = parse("Salt Lake City 350 N State St");
+        assert_eq!(p.nums, vec![("350".to_string(), 3)]);
+        assert_eq!(words(&p.text, EN), vec!["salt", "lake", "city", "n", "state", "st"]);
+        let p = parse("Hauptstraße 12 e");
+        assert_eq!(p.nums, vec![("12e".to_string(), 2)]);
+        let p = parse("Hauptstraße 12 e, Wien");
+        assert_eq!(p.nums, vec![("12e".to_string(), 2)]);
+        let p = parse("Hauptstraße 12 e Wien");
+        assert_eq!(p.nums, vec![("12e".to_string(), 2)]);
+        let p = parse("12 e, Wien");
+        assert_eq!(p.nums, vec![("12e".to_string(), 2)]);
     }
     #[test]
     fn folds() {
@@ -787,6 +863,12 @@ mod tests {
         assert_eq!(words("Baker Street", EN), vec!["baker", "st"]);
         assert_eq!(words("St. James's Square", EN), vec!["st", "james", "s", "sq"]);
         assert_eq!(prefix_alts("stree", EN), vec!["st"]);
+        assert!(prefix_alts("northw", EN).contains(&"nw"));
+        assert_eq!(directional_alt("n", EN), Some("north"));
+        assert_eq!(directional_alt("north", EN), Some("n"));
+        assert_eq!(directional_alt("nw", EN), Some("northwest"));
+        assert_eq!(directional_alt("northwest", EN), Some("nw"));
+        assert_eq!(directional_alt("n", DE), None);
         assert_eq!(words("Rue Saint-Honoré", 0), vec!["rue", "saint", "honore"]);
     }
     #[test]

@@ -237,6 +237,11 @@ fn expand_inner(s: &Shard, w: &str, prefix: bool, typos: bool, strict: bool) -> 
     if let Some(i) = exact {
         x.ids.push((i, 1.0));
     }
+    if let Some(alt) = text::directional_alt(w, s.meta.langs) {
+        if let Some(i) = dict.find(alt) {
+            x.ids.push((i, 0.999));
+        }
+    }
     if prefix {
         x.range = dict.prefix_range(w);
         for alt in text::prefix_alts(w, s.meta.langs) {

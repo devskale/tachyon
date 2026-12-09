@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.3 (2026-12-09)
+
+Fix for abbreviated English street directionals (`N`/`S`/`E`/`W`, `NE`/`NW`/`SE`/`SW`) without requiring any shard rebuild (thanks to @Gerry9000, #7).
+
+### Fixes
+- **Directional guard in house-number parser (#7):** Keep single-letter cardinal directionals (`N`, `S`, `E`, `W`) in `Parsed.text` when followed by street words (`350 N State St Salt Lake City`, `Salt Lake City, 350 N State St`, `Salt Lake City 350 N State St`, `1200 E Main St`) instead of attaching them to the house number (`350n`), while preserving spaced European house-number suffixes (`Hauptstraße 12 e`, `Hauptstraße 12 e, Wien`, `Hauptstraße 12 e Wien`, `12 e, Wien`, `12 A Hauptstraße`, `Mariahilfer Straße 12 a, Wien`).
+- **Query-time English directional expansion (#7):** Expand cardinal and intercardinal directionals (`n` <-> `north`, `s` <-> `south`, `e` <-> `east`, `w` <-> `west`, `ne` <-> `northeast`, `nw` <-> `northwest`, `se` <-> `southeast`, `sw` <-> `southwest`) in `expand_inner` and `World::guess` on English shards (`EN`), plus terminal prefix completion (`northw` -> `nw`). Works immediately on existing `v3` shards without rebuilding, keeps `'s` possessives (`St. James's Square`) separate from `south`, and preserves exact tie-breaking for literal letter streets (`Avenue N`).
+- **Regression tests:** Added parser, directional alias, and roundtrip tests covering `350 N State St`, `Salt Lake City, 350 N State St`, `350 N. State St`, `350 State St N`, `N State St`, `350 NW Glisan St`, and `Avenue N`.
+
+### Before vs after (`v0.1.2` vs `v0.1.3`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.2` | `v0.1.3` | Delta |
+| --- | ---: | ---: | ---: |
+| **US abbreviated directional checks** (`us.idx` / World) | Wrong direction / POI (`South State St`, `Sip N Dip`, `Northeast Glisan St`) | **Exact Top-1 parity** (`North State Street 350`, `Northwest Glisan Street`, `East Main Street 1200`, `Avenue N`) | **Fixed (#7)** |
+| **US accuracy (`mixed-view-8`, `us`)** | 130 / 154 Top-1, MRR 0.8491 | 130 / 154 Top-1, MRR 0.8491 | 0 regressions |
+| **DE throughput** (`de.idx`, 8 workers) | 13,705 req/s (p50 0.21 ms / p95 2.20 ms) | 13,695 req/s (p50 0.21 ms / p95 2.21 ms) | -0.07 % (unchanged) |
+| **AT throughput** (`at.idx`, 8 workers) | 28,560 req/s (p50 0.12 ms / p95 1.14 ms) | 28,545 req/s (p50 0.12 ms / p95 1.14 ms) | -0.05 % (unchanged) |
+| **World throughput** (220 shards, DE load) | 8,411 req/s (p50 0.41 ms / p95 3.34 ms) | 8,346 req/s (p50 0.41 ms / p95 3.37 ms) | -0.77 % |
+| **US throughput** (`us.idx`, 8 workers) | 7,976 req/s (p50 0.60 ms / p95 3.27 ms) | 7,700 req/s (p50 0.68 ms / p95 3.27 ms) | -3.46 % (p95 unchanged) |
+
 ## 0.1.2 (2026-12-09)
 
 Query-time compound suffix splitting for hyphenated street names typed without hyphens (no shard rebuild required), stronger first-letter typo recall on German/Austrian streets, and benchmark docs cleanup.

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.2 (2026-12-09)
+
+Query-time compound suffix splitting for hyphenated street names typed without hyphens (no shard rebuild required), stronger first-letter typo recall on German/Austrian streets, and benchmark docs cleanup.
+
+### Search and routing
+- **Half-hyphenated street names without hyphens:** Split German and Dutch compound street tokens at query time when all resulting parts exist in the shard dictionary (e.g. `Franz Josefskai` -> `Franz-Josefs-Kai`, `Maria Theresienstraße` / `Maria Theresienstr` -> `Maria-Theresien-Straße`, `Kurt Schumacherstraße` -> `Kurt-Schumacher-Straße`, `Karl Marxallee` -> `Karl-Marx-Allee`, `Otto Suhrallee` -> `Otto-Suhr-Allee`, `Sankt Veitgasse` -> `St.-Veit-Gasse`). Works immediately on existing `v3` shards without rebuilding.
+- **World shard routing:** `World::guess` recognizes split compound suffixes (including prefixes on the trailing word), routing queries like `Franz Josefskai Wien` and `Maria Theresienstraße Innsbruck` directly to the right country shard.
+- **First-letter typo recovery on compounds:** When a typo scan still fails to find a full match, fall back to splitting unknown compound street words only on shards that know the remaining query words.
+- **Builder:** Widen joined compound indexing for future shard builds from 2-3 words to 2-4 words (up to 40 characters).
+- **Docs and bench scripts:** Cleaned remaining internal references and broken doc links in `docs/benchmark.md` and `bench/`.
+
+### Before vs after (`v0.1.1` vs `v0.1.2`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.1` | `v0.1.2` | Delta |
+| --- | ---: | ---: | ---: |
+| **AT sealed accuracy** (5,216 queries) | 4,844 Top-1 (92.87 %), 4,972 Top-3, MRR 0.9414 | **4,871** Top-1 (**93.39 %**), **5,003** Top-3, MRR **0.9469** | **+27 Top-1 / +31 Top-3** (0 regressions, `typo/first` 93 -> 119/160) |
+| **DE sealed accuracy** (5,210 queries) | 4,818 Top-1 (92.48 %), 4,919 Top-3, MRR 0.9349 | **4,836** Top-1 (**92.82 %**), **4,940** Top-3, MRR **0.9386** | **+18 Top-1 / +21 Top-3** (0 regressions, `typo/first` 93 -> 110/160) |
+| **Half-hyphenated DACH street checks** (AT/DE/World) | 0 / 12 Top-1 | **12 / 12 Top-1** | **+12 / 12** |
+| **DE throughput** (`de.idx`, 8 workers) | 13,887 req/s (p50 0.21 ms / p95 2.18 ms / p99 3.15 ms) | 13,739 req/s (p50 0.21 ms / p95 2.20 ms / p99 3.22 ms) | -1.1 % (p50 unchanged) |
+| **AT throughput** (`at.idx`, 8 workers) | 29,435 req/s (p50 0.12 ms / p95 1.11 ms / p99 1.71 ms) | 28,529 req/s (p50 0.12 ms / p95 1.14 ms / p99 1.74 ms) | -3.1 % (p50 unchanged) |
+| **World throughput** (220 shards, DE load) | 9,001 req/s (p50 0.39 ms / p95 3.10 ms / p99 5.35 ms) | 8,801 req/s (p50 0.40 ms / p95 3.16 ms / p99 5.74 ms) | -2.2 % |
+
 ## 0.1.1 (2026-12-09)
 
 Security hardening, search/reverse fixes, and official multi-arch Docker support.

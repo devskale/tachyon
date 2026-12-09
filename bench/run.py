@@ -18,7 +18,7 @@ of a set that holds several.
 
 Memory: with --pid, the resident memory of each engine's process after its run (from /proc).
 
-Sets and hygiene (docs/plan-beat-photon.md, 4.1). Every miss is kept for dev sets. A sealed report set is run
+Sets and hygiene. Every miss is kept for dev sets. A sealed report set is run
 with --sealed: the result holds counts per group and, per engine, which questions it found first and in the first
 three (by their index, no text), so that two engines can be compared question by question; no miss, no answer
 text is stored or printed. With two engines or more the result has the paired difference per group with a 95 %
@@ -141,7 +141,7 @@ class Engine:
                     return [], float("nan")
 
 
-# how the view is sent: "zoom" (centre and zoom, as Photon takes them), "worker" (as tiny maps' Worker does today:
+# how the view is sent: "zoom" (centre and zoom, as Photon takes them), "worker" (rounded viewport proxy:
 # the view's box rounded to 0.1 degrees, its middle with three decimals, no zoom); BBOX: a filter sent along
 VIEW_AS = "zoom"
 BBOX = None
@@ -266,7 +266,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--cc", help="only the questions of these countries (comma separated) of a set that has several")
     ap.add_argument("--shuffle", type=int, help="ask the questions in an order shuffled with this seed (a set is grouped by country)")
-    ap.add_argument("--view-as", choices=("zoom", "worker"), default="zoom", help="send the view as centre and zoom, or as tiny maps' Worker does today")
+    ap.add_argument("--view-as", choices=("zoom", "worker"), default="zoom", help="send the view as centre and zoom, or as a rounded viewport proxy")
     ap.add_argument("--bbox", help="west,south,east,north sent along with every question (a filter)")
     ap.add_argument("--all-misses", action="store_true", help="keep every miss in the JSON, not the first 200")
     ap.add_argument("--keys-share", type=float, default=1.0, help="ask the keystrokes of this share of the questions, drawn with a seed")

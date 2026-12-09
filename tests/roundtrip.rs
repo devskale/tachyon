@@ -13,6 +13,8 @@ const DUMP: &str = r#"{"type":"NominatimDumpFile","content":{"version":"0.1.0","
 {"type":"Place","content":[{"object_type":"N","object_id":5,"osm_key":"amenity","osm_value":"pharmacy","address_type":"house","importance":0.1,"name":{"name":"Apotheke zum Löwen"},"housenumber":"3","address":{"street":"Thaliastraße","city":"Wien","suburb":"Ottakring","state":"Wien"},"postcode":"1160","country_code":"at","centroid":[16.3301,48.2121]}]}
 {"type":"Place","content":[{"object_type":"W","object_id":6,"osm_key":"highway","osm_value":"secondary","address_type":"street","importance":0.2,"name":{"name":"Thaliastraße"},"address":{"city":"Wien","suburb":"Ottakring","state":"Wien"},"postcode":"1160","country_code":"at","centroid":[16.3250,48.2120]}]}
 {"type":"Place","content":[{"object_type":"N","object_id":11,"osm_key":"place","osm_value":"house","address_type":"house","importance":0.0,"housenumber":"40","address":{"street":"Thaliastraße","city":"Wien","suburb":"Neulerchenfeld","state":"Wien"},"postcode":"1160","country_code":"at","centroid":[16.3330,48.2118]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":12,"osm_key":"highway","osm_value":"primary","address_type":"street","importance":0.3,"name":{"name":"Franz-Josefs-Kai"},"address":{"city":"Wien","suburb":"Innere Stadt","state":"Wien"},"postcode":"1010","country_code":"at","centroid":[16.3760,48.2125]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":13,"osm_key":"highway","osm_value":"pedestrian","address_type":"street","importance":0.3,"name":{"name":"Maria-Theresien-Straße"},"address":{"city":"Wien","suburb":"Alsergrund","state":"Wien"},"postcode":"1090","country_code":"at","centroid":[16.3640,48.2155]}]}
 {"type":"Place","content":[{"object_type":"N","object_id":7,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.6,"name":{"name":"Graz"},"address":{"state":"Steiermark"},"country_code":"at","centroid":[15.4395,47.0707]}]}
 {"type":"Place","content":[{"object_type":"N","object_id":8,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.7,"name":{"name":"Αθήνα","name:en":"Athens"},"address":{"state":"Αττική"},"country_code":"gr","centroid":[23.7275,37.9838]}]}
 {"type":"Place","content":[{"object_type":"W","object_id":9,"osm_key":"highway","osm_value":"pedestrian","address_type":"street","importance":0.2,"name":{"name":"Ερμού"},"address":{"city":"Αθήνα","state":"Αττική"},"postcode":"105 63","country_code":"gr","centroid":[23.7300,37.9765]}]}
@@ -210,4 +212,22 @@ fn multilang_locality_filter_and_reverse_street_lines() {
     assert!(at.may_have_prefix("mar"));
     assert!(at.may_have_word("wien"));
     assert!(!at.may_have_word("zzzzunknownwordxyz123"));
+}
+
+#[test]
+fn hyphenated_streets_typed_without_hyphens() {
+    let w = world("hyphens");
+    for q in ["Franz-Josefs-Kai", "Franz Josefs Kai", "Franz Josefskai", "Franz Josefskai Wien"] {
+        assert_eq!(first(&w, q, None), "Franz-Josefs-Kai Wien", "{q}");
+    }
+    for q in [
+        "Maria-Theresien-Straße",
+        "Maria Theresien Straße",
+        "Maria Theresienstraße",
+        "Maria Theresienstraße Wien",
+        "Maria Theresienstr",
+        "Mariatheresienstraße",
+    ] {
+        assert_eq!(first(&w, q, None), "Maria-Theresien-Straße Wien", "{q}");
+    }
 }

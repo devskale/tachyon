@@ -451,6 +451,144 @@ pub fn words_of(q: &str, langs: u32) -> std::rc::Rc<Vec<String>> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SplitMode {
+    /// Split compound words only when every resulting token exists in `s`'s dictionary (allowing a prefix on
+    /// the last token when `last_text` is true). Skips typo queries in ~100 ns with zero wasted search passes.
+    Exact,
+    /// Split only words absent from `s`'s dictionary, used as a fast fallback after a typo scan still failed.
+    UnknownOnly,
+}
+
+fn word_in_dict(dict: crate::format::Fc<'_>, w: &str, prefix: bool) -> bool {
+    if prefix {
+        let (a, b) = dict.prefix_range(w);
+        b > a
+    } else {
+        dict.find(w).is_some()
+    }
+}
+
+/// Splits compound German/Dutch street words inside a multi-word query (e.g. `["maria", "theresienstrasse"]`
+/// -> `["maria", "theresien", "strasse"]`) so half-hyphenated queries match hyphenated street names without
+/// changing the shard format.
+fn split_compound_words<'a>(
+    s: &Shard,
+    words: &[&'a str],
+    langs: u32,
+    after_comma_mask: u32,
+    last_text: bool,
+    mode: SplitMode,
+) -> Option<(Vec<&'a str>, u32)> {
+    if words.len() < 2 || langs & (text::DE | text::NL) == 0 {
+        return None;
+    }
+    let nt = words.len();
+    // Fast pre-check: avoid touching the dictionary unless at least one word has a splittable street suffix.
+    if !words.iter().any(|&w| text::split_suffix(w, langs).is_some()) {
+        return None;
+    }
+    let dict = s.dict();
+    let mut parts: [Option<(&'a str, &'static str)>; MAX_WORDS] = [None; MAX_WORDS];
+    let mut extra = 0usize;
+    for (i, &w) in words.iter().enumerate() {
+        let is_last = last_text && i + 1 == nt;
+        match mode {
+            SplitMode::Exact => {
+                if let Some((stem, suffix)) = text::split_suffix(w, langs) {
+                    if dict.find(stem).is_some() && word_in_dict(dict, suffix, is_last) {
+                        parts[i] = Some((stem, suffix));
+                        extra += 1;
+                        continue;
+                    }
+                }
+                if !word_in_dict(dict, w, is_last) {
+                    return None;
+                }
+            }
+            SplitMode::UnknownOnly => {
+                if !word_in_dict(dict, w, is_last) {
+                    if let Some((stem, suffix)) = text::split_suffix(w, langs) {
+                        parts[i] = Some((stem, suffix));
+                        extra += 1;
+                    } else {
+                        // Another non-splittable word is also absent from this shard (e.g. a foreign city in
+                        // World search): skip the fallback typo pass on irrelevant shards.
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    if extra == 0 || nt + extra > MAX_WORDS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(nt + extra);
+    let mut mask = 0u32;
+    for (i, &w) in words.iter().enumerate() {
+        let after = i < 32 && (after_comma_mask & (1 << i)) != 0;
+        if let Some((stem, suffix)) = parts[i] {
+            if after && out.len() < 32 {
+                mask |= 1 << out.len();
+            }
+            out.push(stem);
+            if after && out.len() < 32 {
+                mask |= 1 << out.len();
+            }
+            out.push(suffix);
+        } else {
+            if after && out.len() < 32 {
+                mask |= 1 << out.len();
+            }
+            out.push(w);
+        }
+    }
+    Some((out, mask))
+}
+
+fn merge_split_hits(base: &mut Vec<Hit>, extra: Vec<Hit>, limit: usize) {
+    for mut h in extra {
+        h.score -= 0.02;
+        if let Some(ex) = base.iter_mut().find(|x| x.ent == h.ent && x.num == h.num) {
+            if h.score > ex.score {
+                ex.score = h.score;
+            }
+        } else {
+            base.push(h);
+        }
+    }
+    base.sort_by(|a, b| b.score.total_cmp(&a.score));
+    base.truncate(limit);
+}
+
+/// On a full exact hit without house numbers, only consider a split pass when a trailing word (`words[1..]`,
+/// e.g. `"Maria Theresienstraße"`) is a splittable compound whose stem exists in `s`, and either the top hit is
+/// weak (`score < 4.0`) or only a single rare street matched (`hits.len() == 1 && post_bytes < 64`). Normal
+/// `<street> <city>` queries have their compound at `words[0]` and return `false` without touching the dictionary.
+fn should_merge_full_split(s: &Shard, words: &[&str], hits: &[Hit], langs: u32) -> bool {
+    if hits.len() > 2 || langs & (text::DE | text::NL) == 0 || words.len() < 2 {
+        return false;
+    }
+    let weak = hits.first().is_none_or(|h| h.score < 4.0);
+    if !weak && hits.len() > 1 {
+        return false;
+    }
+    let mut dict_opt = None;
+    for &w in &words[1..] {
+        let Some((stem, _)) = text::split_suffix(w, langs) else {
+            continue;
+        };
+        let dict = *dict_opt.get_or_insert_with(|| s.dict());
+        if dict.find(stem).is_none() {
+            continue;
+        }
+        if weak || dict.find(w).is_none_or(|id| s.post_bytes(id, id + 1) < 64) {
+            return true;
+        }
+    }
+    false
+}
+
 fn search_shard(s: &Shard, shard: u16, p: &Query, memo: Option<&Memo>) -> (Vec<Hit>, bool, bool) {
     let all = words_of(&p.q, s.meta.langs);
     if all.is_empty() || s.n_ents == 0 {
@@ -487,12 +625,57 @@ fn search_shard(s: &Shard, shard: u16, p: &Query, memo: Option<&Memo>) -> (Vec<H
         // Most queries are spelled right. From two words on, the words are first taken as typed; only when no
         // entry has all of them are typos and sounds tried.
         if words.len() >= 2 && p.typos {
-            let (hits, full) = run(s, shard, p, &words, &nums, after_comma_mask, last_text, false, true, sc, memo);
+            let (mut hits, full) = run(s, shard, p, &words, &nums, after_comma_mask, last_text, false, true, sc, memo);
             if full {
+                if nums.is_empty() && should_merge_full_split(s, &words, &hits, s.meta.langs) {
+                    if let Some((sw, smask)) =
+                        split_compound_words(s, &words, s.meta.langs, after_comma_mask, last_text, SplitMode::Exact)
+                    {
+                        let (shits, sfull) = run(s, shard, p, &sw, &nums, smask, last_text, false, true, sc, memo);
+                        if sfull && !shits.is_empty() {
+                            merge_split_hits(&mut hits, shits, p.limit);
+                        }
+                    }
+                }
                 return (hits, true, true);
             }
+            // Before falling back to typo scans, try splitting compound street words when every resulting token
+            // exists in the shard ("Franz Josefskai", "Kurt Schumacherstraße", "Sankt Veitgasse"): exact hits
+            // here are both more accurate and faster than a typo scan.
+            if let Some((sw, smask)) =
+                split_compound_words(s, &words, s.meta.langs, after_comma_mask, last_text, SplitMode::Exact)
+            {
+                let (shits, sfull) = run(s, shard, p, &sw, &nums, smask, last_text, false, true, sc, memo);
+                if sfull {
+                    return (shits, true, true);
+                }
+            }
         }
-        let (hits, full) = run(s, shard, p, &words, &nums, after_comma_mask, last_text, p.typos, false, sc, memo);
+        let (mut hits, mut full) = run(s, shard, p, &words, &nums, after_comma_mask, last_text, p.typos, false, sc, memo);
+        if words.len() >= 2 {
+            if full && !p.typos && nums.is_empty() && should_merge_full_split(s, &words, &hits, s.meta.langs) {
+                if let Some((sw, smask)) =
+                    split_compound_words(s, &words, s.meta.langs, after_comma_mask, last_text, SplitMode::Exact)
+                {
+                    let (shits, sfull) = run(s, shard, p, &sw, &nums, smask, last_text, false, false, sc, memo);
+                    if sfull && !shits.is_empty() {
+                        merge_split_hits(&mut hits, shits, p.limit);
+                    }
+                }
+            } else if !full {
+                let mode = if !p.typos { SplitMode::Exact } else { SplitMode::UnknownOnly };
+                if let Some((sw, smask)) = split_compound_words(s, &words, s.meta.langs, after_comma_mask, last_text, mode) {
+                    let (shits, sfull) = run(s, shard, p, &sw, &nums, smask, last_text, p.typos, false, sc, memo);
+                    if sfull {
+                        return (shits, true, !p.typos);
+                    }
+                    if !shits.is_empty() {
+                        merge_split_hits(&mut hits, shits, p.limit);
+                        full |= sfull;
+                    }
+                }
+            }
+        }
         (hits, full, full && !p.typos && words.len() >= 2)
     })
 }

@@ -336,7 +336,7 @@ better and is still well behind a server with the country alone.
 
 Measured on 8 December 2026, same machine, same export, same planet (`idx-world2`: 220 shards and the world
 shard, 8.4 GB). The question sets above ask about half their questions without a map position. A map never
-does that: tiny maps sends every search with the map's view. So here every question carries the view someone
+does that: a map client sends every search with the map's view. So here every question carries the view someone
 would have while typing it (`bench/add_views.py`, drawn with the set's seed, frozen before any result was looked
 at):
 
@@ -365,14 +365,14 @@ Engines:
   it is the same before and after, and it does not get the penalty either.
 - **Photon 1.3.0** with the country's database, where it is set up here (Austria, Germany, Greece, Japan). The
   planet's Photon database (63.5 GB) was not downloaded, so Photon is always a country alone.
-- **tiny maps' engine today**: the Austria-only engine that answers the maps of Austria now (BEV register and
+- **Previous Austria-only engine**: an earlier Austria-only baseline (BEV register and
   OpenStreetMap, the index of 7 December), asked like the others. It reads `lat` and `lon` and ignores `zoom`.
 
 ### Found first
 
 Found first (in %) / in the first three:
 
-| Set | Questions | Country alone | Planet, before | Planet, routing only | Planet, after | Photon 1.3.0 | tiny maps' engine today |
+| Set | Questions | Country alone | Planet, before | Planet, routing only | Planet, after | Photon 1.3.0 | Previous AT baseline |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Austria | 1,298 | 1185 (91.3) / 1237 | 1130 (87.1) / 1184 | 1147 (88.4) / 1198 | 1193 (91.9) / 1235 | 1166 (89.8) / 1223 | 1164 (89.7) / 1225 |
 | Germany | 1,299 | 1143 (88.0) / 1222 | 1116 (85.9) / 1191 | 1120 (86.2) / 1196 | 1179 (90.8) / 1238 | 1153 (88.8) / 1220 | |
@@ -432,22 +432,22 @@ fixed seed), the two planet runs one after the other:
 | Photon, Germany | 5.2 / 30.6 / 51.3 / 520 | | 5,028 MB, 1,237 MB its own |
 | Photon, Greece | 2.4 / 28.1 / 39.9 / 88 | | 1,522 MB, 1,257 MB its own |
 | Photon, Japan | 3.2 / 11.7 / 19.0 / 55 | | 1,843 MB, 968 MB its own |
-| tiny maps' engine today, Austria | 0.7 / 1.6 / 2.2 / 5 | | 301 MB, 297 MB its own |
+| Previous AT baseline | 0.7 / 1.6 / 2.2 / 5 | | 301 MB, 297 MB its own |
 
 The planet's memory is mapped files the operating system can take back; how it does with less is below. The
 country servers stay two to ten times faster than the planet at the median.
 
 ### What the map has to send
 
-The view as tiny maps' Worker sends it today is the window's box rounded to 0.1 degrees, its middle with three
-decimals, and no zoom. That costs answers:
+A rounded viewport proxy that sends the window's box rounded to 0.1 degrees, its middle with three
+decimals, and no zoom costs answers:
 
 | | Austria (1,298) | 16 countries (1,776) |
 | --- | --- | --- |
 | Planet, after, centre and `zoom` | 1193 | 1585 |
-| Planet, after, the view as the Worker sends it today | 1140 | 1554 |
-| Planet, before, the view as the Worker sends it today | 1082 | 1477 |
-| Planet, after, centre and `zoom` and Austria's `bbox` (as the maps of Austria send it) | 1196 | |
+| Planet, after, rounded box without `zoom` | 1140 | 1554 |
+| Planet, before, rounded box without `zoom` | 1082 | 1477 |
+| Planet, after, centre and `zoom` and Austria's `bbox` | 1196 | |
 
 So the map should send its zoom and an unrounded centre. Austria's `bbox` filter changes nothing for Austrian
 questions.
@@ -539,7 +539,7 @@ against. Photon was not run (below).
 
 - **Data.** The planet: 220 shards and the world shard, 8.4 GB (`idx-world2`, the export of 6 December).
 - **Traffic** (`bench/load.py`). A session is one person typing one question of the view sets into a map: every
-  keystroke from the third character on (as tiny maps and Leaflet's Photon control send them), 100 to 250 ms
+  keystroke from the third character on (as Leaflet's Photon control sends them), 100 to 250 ms
   apart, each with the map's centre and zoom and `limit=10`. Sessions start at random (Poisson) and overlap. The
   mix is that of a map of Europe; per request it came out at Austria 34 %, Germany 29 %, ten other European
   countries 24 %, the United States 6 %, Japan 2 %, five other countries 2 %, and 3 % `/reverse` near an answer.
@@ -654,11 +654,10 @@ ms: p50 / p99 / max.
 
 The raw numbers are in `bench/results/load/` (JSON per phase, CSV per second).
 
-## Steps of the plan (from 8 December 2026)
+## Engineering milestones (from 8 December 2026)
 
-Each step of [the plan](plan-beat-photon.md) is listed here when it lands, with what was checked then. The owner
-asked to build the steps first and measure once at the end: load, sealed sets against Photon, warm start and swap
-are measured together after the last step, on the same schedules before and after.
+Each engineering milestone is listed here when it landed, with what was checked then. Load, sealed sets against
+Photon, warm start and swap were measured together at the end, on the same schedules before and after.
 
 - **P1, harness** (exact). Stage counters in `/metrics`, `bench/same.py`, the new `load.py` phases and options.
   `same.py` against the baseline on the planet: 0 of 241,276 requests differ; the control (`limit=9`

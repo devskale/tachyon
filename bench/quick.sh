@@ -1,5 +1,5 @@
 #!/bin/sh
-# The quick loop (docs/plan-beat-photon.md, 4.7): Ortolan alone, quality only, the dev sets of every benchmark
+# The quick loop: Tachyon alone, quality only, the dev sets of every benchmark
 # country, each against a server with that country's shard, judged beside Photon's recorded answers.
 #   ORTOLAN=target/release/ortolan IDX=${LOAD_ROOT:-./bench-data}/idx-world2 PHOTON_REC=<dir> sh bench/quick.sh [seed] [out-dir]
 # PHOTON_REC holds Photon's answers (run.py --record); without it Ortolan is judged alone.

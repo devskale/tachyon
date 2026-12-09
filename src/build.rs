@@ -674,7 +674,7 @@ impl Builder {
                 push(words.id(w), &mut nn, 40);
             }
             let nw = nn.len() as u8;
-            let join = (2..=3).contains(&disp.len()) && disp.iter().all(|w| plain(w)) && disp.concat().len() <= 40;
+            let join = (2..=4).contains(&disp.len()) && disp.iter().all(|w| plain(w)) && disp.concat().len() <= 40;
             if join {
                 push(words.id(&disp.concat()), &mut xx, 24);
             }
@@ -683,7 +683,7 @@ impl Builder {
                 for w in &ws {
                     push(words.id(w), &mut nn, 40);
                 }
-                if (2..=3).contains(&ws.len()) && ws.iter().all(|w| plain(w)) && ws.concat().len() <= 40 {
+                if (2..=4).contains(&ws.len()) && ws.iter().all(|w| plain(w)) && ws.concat().len() <= 40 {
                     push(words.id(&ws.concat()), &mut xx, 24);
                 }
             }

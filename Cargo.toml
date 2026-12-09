@@ -1,6 +1,6 @@
 [package]
 name = "tachyon"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "A geocoder for the whole world that runs on a small server"
 license = "MIT"
@@ -19,7 +19,7 @@ flate2 = "1"
 mimalloc = { version = "0.1", optional = true, default-features = false }
 
 [features]
-# another allocator, tried once for the plan's step P7; off by default
+# Optional mimalloc allocator; off by default
 mimalloc = ["dep:mimalloc"]
 
 [profile.release]

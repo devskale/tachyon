@@ -3,7 +3,7 @@
 
   python3 -I bench/same.py --old /path/ortolan-old --new /path/ortolan-new [--data DIR] [--clients 8] [--json out.json]
 
-A step that claims to be exact (docs/plan-beat-photon.md, 7.2) must give, for the same request and the same index,
+A step that claims to be exact must give, for the same request and the same index,
 the same body and the same `X-Shards` as before. This starts both binaries on the same data, asks both every
 request and counts the requests where status, body or `X-Shards` differ (`X-Search-Micros` is a time and always
 differs). Accepted at zero.

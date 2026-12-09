@@ -400,6 +400,10 @@ impl World {
                     } else {
                         s.may_have_word(w)
                     }
+                    || (n >= 2
+                        && crate::text::split_suffix(w, s.meta.langs).is_some_and(|(st, sf)| {
+                            s.may_have_word(st) && if k + 1 == n { s.may_have_prefix(sf) } else { s.may_have_word(sf) }
+                        }))
             });
             if !may_have {
                 continue;
@@ -413,6 +417,16 @@ impl World {
                     } else {
                         dict.find(w).is_some()
                     }
+                    || (n >= 2
+                        && crate::text::split_suffix(w, s.meta.langs).is_some_and(|(st, sf)| {
+                            dict.find(st).is_some()
+                                && if k + 1 == n {
+                                    let (a, b) = dict.prefix_range(sf);
+                                    b > a
+                                } else {
+                                    dict.find(sf).is_some()
+                                }
+                        }))
             });
             if all {
                 known.push((s.meta.entries, i));

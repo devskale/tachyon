@@ -6,7 +6,7 @@
   python3 -I bench/load.py --engine ortolan --cap 8G --phase update
 
 Traffic. A session is one person typing one question of the view sets (`bench/queries/*-view-*.json`, seeds 7 and
-45, Japan 7 and 46) into a map: every keystroke from the third character on (as tiny maps and Leaflet's Photon
+45, Japan 7 and 46) into a map: every keystroke from the third character on (as Leaflet's Photon
 control send them), 100 to 250 ms apart, each with the map's centre and zoom (`lat`, `lon`, `zoom`) and `limit=10`.
 Sessions start at random (a Poisson process) and overlap. Their mix is that of a map of Europe: Austria 35 %,
 Germany 30 %, other European countries 23 % (Greece, Great Britain, France, Italy, Spain, Poland, the Netherlands,
@@ -39,7 +39,7 @@ Phases (results in `bench/results/load/<engine>-<cap>-<phase>.json`, per second 
   warm     no eviction: the server started, 60 s at 200 a second not measured; the phases after it (steps, burst)
            run on the same server. `--phase warm,steps` is the ladder of every performance step.
 
-Options (P1 of docs/plan-beat-photon.md): `--burst-rate` (the burst's rate, by default 2000; a step's burst goes to
+Options: `--burst-rate` (the burst's rate, by default 2000; a step's burst goes to
 twice its measured capacity), `--jitter` (each session's centre moved inside its view and its zoom one step up or
 down), `--popular S` (questions drawn with a Zipf weight of exponent S in place of evenly), `--session` (each
 request carries its session's number as the parameter `session`, Ortolan only), `--from-set FILE` (sessions drawn

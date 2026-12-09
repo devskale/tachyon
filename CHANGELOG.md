@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.4 (2026-12-09)
+
+HTTP server DoS hardening, optional `--cors-origin` support, multi-house reverse geocoding, and automated prebuilt release binaries.
+
+### Security and HTTP server
+- **Optional `--cors-origin <origin>`:** Supports `*` or a single origin (e.g. `https://example.com`), validates against CRLF/whitespace header injection at startup, handles `OPTIONS` preflight with `204 No Content`, and emits proper `Vary: Origin` / `Vary: Origin, Accept-Encoding` headers. Off by default so reverse proxies do not duplicate headers.
+- **DoS and parameter hardening:** Caps query parameters (`MAX_PARAMS = 64`) and `osm_tag`/`layer` filters (`16` each) to block CPU amplification from huge query strings, enforces geographic coordinate bounds (`lat` in `[-90, 90]`, `lon` in `[-180, 180]`, valid `bbox`), bounds leading blank lines (`MAX_BLANK_LINES = 4`), adds a 100 ms write timeout on `503` connection-cap rejections, guards the active connection counter with RAII `ConnGuard` so panics cannot leak connection slots, and recovers cleanly from poisoned locks on `/health`, `/status`, and `/metrics`.
+
+### Reverse geocoding and releases
+- **Multi-house reverse lookup (`World::reverse`):** Keep up to `limit` (capped at 5) nearest house numbers per street using a fixed stack buffer instead of dropping all but one house per street, lifting house-level Top-3 recall in Austria from 77.3 % to 90.9 % and in Greece from 70.0 % to 90.0 % with zero heap allocation and no shard rebuild.
+- **Prebuilt release binaries:** Added `.github/workflows/release.yml` to automatically attach static `linux-x86_64-musl`, `linux-aarch64-musl`, and `macos-arm64` tarballs plus `SHA256SUMS` to every GitHub release.
+
+### Before vs after (`v0.1.3` vs `v0.1.4`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.3` | `v0.1.4` | Delta |
+| --- | ---: | ---: | ---: |
+| **AT reverse house Top-3** (`at-reverse-8`, 110 houses) | 85 / 110 (77.3 %), total MRR 0.8091 | **100 / 110 (90.9 %)**, total MRR **0.8218** | **+15 houses Top-3 (+13.6 pts)** |
+| **GR reverse house Top-3** (`gr-reverse-8`, 110 houses) | 77 / 110 (70.0 %), total MRR 0.8087 | **99 / 110 (90.0 %)**, total MRR **0.8303** | **+22 houses Top-3 (+20.0 pts)** |
+| **DE throughput** (`de.idx`, 8 workers) | 13,717 req/s (p50 0.21 ms / p95 2.20 ms) | 13,744 req/s (p50 0.21 ms / p95 2.19 ms) | +0.20 % (unchanged) |
+| **AT throughput** (`at.idx`, 8 workers) | 28,593 req/s (p50 0.12 ms / p95 1.14 ms) | 28,648 req/s (p50 0.12 ms / p95 1.14 ms) | +0.19 % (unchanged) |
+| **World throughput** (220 shards, DE load) | 8,457 req/s (p50 0.41 ms / p95 3.30 ms) | 8,469 req/s (p50 0.41 ms / p95 3.34 ms) | +0.14 % (unchanged) |
+
 ## 0.1.3 (2026-12-09)
 
 Fix for abbreviated English street directionals (`N`/`S`/`E`/`W`, `NE`/`NW`/`SE`/`SW`) without requiring any shard rebuild (thanks to @Gerry9000, #7).

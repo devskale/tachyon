@@ -585,17 +585,29 @@ impl World {
                                 let rank = if e.kind == 1 { m + STREET_BIAS_M } else { m };
                                 found.push((rank, m, Hit { shard: i as u16, ent: id, num: NONE, score: 0.0, x: hx, y: hy }));
                             }
-                            // a street's houses lie around its line or point
+                            // a street's houses lie around its line or point; keep up to `limit` (capped at 5)
+                            // nearest houses on the street so top-N reverse answers do not drop adjacent houses
                             if e.nnum > 0 && m < 3000.0 {
-                                let mut best: Option<(f64, u32, i32, i32)> = None;
+                                let keep = limit.clamp(1, 5);
+                                let max_d = radius_km * 1000.0;
+                                let mut top = [(f64::INFINITY, 0u32, 0i32, 0i32); 5];
+                                let mut ntop = 0usize;
                                 s.nums(&e, |k, n| {
                                     let d = search::metres(lon, lat, n.x as f64 / UNIT, n.y as f64 / UNIT);
-                                    if best.is_none_or(|b| d < b.0) {
-                                        best = Some((d, k, n.x, n.y));
+                                    if d <= max_d && (ntop < keep || d < top[ntop - 1].0) {
+                                        let mut pos = ntop.min(keep - 1);
+                                        if ntop < keep {
+                                            ntop += 1;
+                                        }
+                                        while pos > 0 && d < top[pos - 1].0 {
+                                            top[pos] = top[pos - 1];
+                                            pos -= 1;
+                                        }
+                                        top[pos] = (d, k, n.x, n.y);
                                     }
                                     true
                                 });
-                                if let Some((d, k, x, y)) = best.filter(|b| b.0 <= radius_km * 1000.0) {
+                                for &(d, k, x, y) in &top[..ntop] {
                                     found.push((d, d, Hit { shard: i as u16, ent: id, num: k, score: 0.0, x, y }));
                                 }
                             }

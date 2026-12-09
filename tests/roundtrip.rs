@@ -279,4 +279,15 @@ fn english_abbreviated_street_directionals() {
     }
     // Literal single-letter street names still beat expanded directionals
     assert_eq!(first(&w, "Avenue N Brooklyn", None), "Avenue N Brooklyn");
+    // Reverse with limit >= 3 returns multiple adjacent houses on the same street
+    let w_at = world("rev-multi");
+    let rev = w_at.reverse(16.3485, 48.1978, 5, 2.0);
+    let rj: serde_json::Value = serde_json::from_str(&w_at.photon_json(&rev, "")).unwrap();
+    let nums: Vec<&str> = rj["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["properties"]["housenumber"].as_str())
+        .collect();
+    assert!(nums.contains(&"120") && nums.contains(&"12-16"), "expected both houses on street, got {nums:?}");
 }

@@ -19,6 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // upper bounds of the time buckets, in microseconds
 const BUCKETS: [u64; 10] = [250, 500, 1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000];
 const MAX_CONNECTIONS: usize = 512;
+const MAX_PARAMS: usize = 64;
+const MAX_FILTER_ITEMS: usize = 16;
+const MAX_BLANK_LINES: usize = 4;
 
 const RECENT: usize = 1024;
 struct Recent {
@@ -104,11 +107,21 @@ fn params(query: &str) -> Vec<(String, String)> {
     query
         .split('&')
         .filter(|x| !x.is_empty())
+        .take(MAX_PARAMS)
         .map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
             (decode(k), decode(v))
         })
         .collect()
+}
+
+/// Validates `--cors-origin` against empty values and HTTP header injection (CR/LF/control bytes).
+pub fn validate_cors_origin(origin: &str) -> Result<String, &'static str> {
+    let o = origin.trim();
+    if o.is_empty() || o.bytes().any(|b| b < 0x21 || b == 0x7f) {
+        return Err("invalid --cors-origin: must be a single non-empty token without whitespace or control characters");
+    }
+    Ok(o.to_string())
 }
 
 struct Answer {
@@ -139,6 +152,15 @@ struct Shared {
     io_faults: std::sync::atomic::AtomicBool,
     /// extra workers search while warming or under real I/O page-fault pressure
     io_mode: std::sync::atomic::AtomicBool,
+    /// optional validated `Access-Control-Allow-Origin` value (empty when disabled)
+    cors_origin: String,
+}
+
+struct ConnGuard<'a>(&'a Shared);
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.stats.connections.fetch_sub(1, Relaxed);
+    }
 }
 
 impl Shared {
@@ -240,15 +262,26 @@ const SHED_REPLACED: usize = 1;
 /// What Photon refuses with 400: a position that is not a number or comes without its other half, a `bbox` that
 /// is not four numbers, a language it does not know, a `geometry` that is not true or false.
 fn bad_params<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Option<&'static str> {
-    let num = |k: &str| get(k).map(|v| v.trim().parse::<f64>().is_ok_and(|x| x.is_finite()));
+    let num = |k: &str| get(k).map(|v| v.trim().parse::<f64>().ok().filter(|x| x.is_finite()));
     match (num("lat"), num("lon")) {
-        (Some(false), _) | (_, Some(false)) => return Some("lat and lon must be numbers"),
-        (Some(true), None) | (None, Some(true)) => return Some("lat and lon go together"),
+        (Some(None), _) | (_, Some(None)) => return Some("lat and lon must be numbers"),
+        (Some(Some(_)), None) | (None, Some(Some(_))) => return Some("lat and lon go together"),
+        (Some(Some(lat)), Some(Some(lon))) if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) => {
+            return Some("lat must be in [-90, 90] and lon in [-180, 180]");
+        }
         _ => {}
     }
     if let Some(b) = get("bbox") {
-        if b.split(',').filter(|v| v.trim().parse::<f64>().is_ok_and(|x| x.is_finite())).count() != 4 || b.split(',').count() != 4 {
+        let vals: Vec<f64> = b.split(',').filter_map(|v| v.trim().parse::<f64>().ok().filter(|x| x.is_finite())).collect();
+        if vals.len() != 4 || b.split(',').count() != 4 {
             return Some("bbox must be four numbers: west,south,east,north");
+        }
+        if !(-180.0..=180.0).contains(&vals[0])
+            || !(-90.0..=90.0).contains(&vals[1])
+            || !(-180.0..=180.0).contains(&vals[2])
+            || !(-90.0..=90.0).contains(&vals[3])
+        {
+            return Some("bbox coordinates out of range");
         }
     }
     if let Some(l) = get("lang") {
@@ -362,7 +395,7 @@ fn handle(sh: &Shared, target: &str) -> Answer {
             let t_parse = Instant::now();
             let ps = params(query);
             let get = |k: &str| ps.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
-            let all = |k: &str| ps.iter().filter(|(x, _)| x == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+            let all = |k: &str| ps.iter().filter(|(x, _)| x == k).take(MAX_FILTER_ITEMS).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
             let mut filter = Filter::parse(&all("osm_tag"), &all("layer"));
             let structured = path.starts_with("/structured");
             let q: String = if structured {
@@ -502,7 +535,7 @@ fn handle(sh: &Shared, target: &str) -> Answer {
             };
             let limit = get("limit").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 50);
             let radius = f("radius").unwrap_or(1.0).clamp(0.01, 5.0);
-            let all = |k: &str| ps.iter().filter(|(x, _)| x == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+            let all = |k: &str| ps.iter().filter(|(x, _)| x == k).take(MAX_FILTER_ITEMS).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
             let mut filter = Filter::parse(&all("osm_tag"), &all("layer"));
             if let Some(qsf) = get("query_string_filter") {
                 if let Some((fk, fv)) = qsf.split_once(':') {
@@ -554,12 +587,12 @@ fn handle(sh: &Shared, target: &str) -> Answer {
         }
         "/status" | "/status/" => {
             // as Photon answers it: whether it is up, and the date of its data
-            let w = sh.current.read().unwrap().clone();
+            let w = sh.current.read().unwrap_or_else(|e| e.into_inner()).clone();
             let date = w.shards.iter().map(|s| s.meta.data_date.as_str()).max().unwrap_or("").to_string();
             answer(200, "application/json", serde_json::json!({ "status": "Ok", "import_date": date }).to_string())
         }
         "/health" => {
-            let w = sh.current.read().unwrap().clone();
+            let w = sh.current.read().unwrap_or_else(|e| e.into_inner()).clone();
             let mut r = st.recent.all();
             r.sort_unstable();
             let pct = |p: f64| if r.is_empty() { 0.0 } else { r[((r.len() as f64 * p) as usize).min(r.len() - 1)] as f64 / 1000.0 };
@@ -582,7 +615,7 @@ fn handle(sh: &Shared, target: &str) -> Answer {
             answer(if ready { 200 } else { 503 }, "application/json", body.to_string())
         }
         "/metrics" => {
-            let w = sh.current.read().unwrap().clone();
+            let w = sh.current.read().unwrap_or_else(|e| e.into_inner()).clone();
             let mut m = String::new();
             let c = |m: &mut String, name: &str, help: &str, kind: &str, v: String| {
                 m.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {v}\n"));
@@ -647,6 +680,7 @@ fn handle(sh: &Shared, target: &str) -> Answer {
 fn reason(s: u16) -> &'static str {
     match s {
         200 => "OK",
+        204 => "No Content",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -684,6 +718,7 @@ fn connection(sh: &Shared, stream: TcpStream) {
     let Ok(mut out) = stream.try_clone() else { return };
     let mut rd = BufReader::with_capacity(8192, stream);
     let mut line = String::new();
+    let mut blanks = 0usize;
     loop {
         let _ = rd.get_ref().set_read_timeout(Some(IDLE_TIMEOUT));
         match read_line_limited(&mut rd, &mut line, MAX_HEAD) {
@@ -695,8 +730,13 @@ fn connection(sh: &Shared, stream: TcpStream) {
             Ok(Some(_)) => {}
         }
         if line.trim().is_empty() {
+            blanks += 1;
+            if blanks > MAX_BLANK_LINES {
+                return;
+            }
             continue;
         }
+        blanks = 0;
         let header_deadline = Instant::now() + HEADER_TIMEOUT;
         let mut parts = line.split_whitespace();
         let (method, target, version) =
@@ -761,21 +801,38 @@ fn connection(sh: &Shared, stream: TcpStream) {
             }
         }
         let close = close || force_close;
-        let a = if method == "GET" || method == "HEAD" { dispatch(sh, &target) } else { answer(405, "text/plain", "GET only".into()) };
+        let cors = !sh.cors_origin.is_empty();
+        let a = if method == "GET" || method == "HEAD" {
+            dispatch(sh, &target)
+        } else if method == "OPTIONS" && cors {
+            Answer {
+                status: 204,
+                ctype: "text/plain",
+                body: String::new(),
+                extra: "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Max-Age: 86400\r\n".into(),
+            }
+        } else {
+            answer(405, "text/plain", "GET only".into())
+        };
         let t_write = Instant::now();
+        let cors_hdr = if cors { format!("Access-Control-Allow-Origin: {}\r\n", sh.cors_origin) } else { String::new() };
+        let vary_origin = cors && sh.cors_origin != "*";
         let written = if accepts_gzip && method == "GET" && a.body.len() > 1024 {
             let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(a.body.len() / 2), flate2::Compression::fast());
             let gz = enc.write_all(a.body.as_bytes()).and_then(|()| enc.finish());
             match gz {
                 Ok(gz) => {
+                    let vary = if vary_origin { "Origin, Accept-Encoding" } else { "Accept-Encoding" };
                     let mut msg = Vec::with_capacity(256 + gz.len());
                     let _ = write!(
                         msg,
-                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: {}\r\n\r\n",
+                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Encoding: gzip\r\nVary: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}{}Connection: {}\r\n\r\n",
                         a.status,
                         reason(a.status),
                         a.ctype,
+                        vary,
                         gz.len(),
+                        cors_hdr,
                         a.extra,
                         if close { "close" } else { "keep-alive" },
                     );
@@ -783,12 +840,15 @@ fn connection(sh: &Shared, stream: TcpStream) {
                     out.write_all(&msg)
                 }
                 Err(_) => {
+                    let vary = if vary_origin { "Vary: Origin\r\n" } else { "" };
                     let msg = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: {}\r\n\r\n{}",
+                        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}{}{}Connection: {}\r\n\r\n{}",
                         a.status,
                         reason(a.status),
                         a.ctype,
                         a.body.len(),
+                        vary,
+                        cors_hdr,
                         a.extra,
                         if close { "close" } else { "keep-alive" },
                         a.body
@@ -797,13 +857,16 @@ fn connection(sh: &Shared, stream: TcpStream) {
                 }
             }
         } else {
-            let body = if method == "HEAD" { "" } else { a.body.as_str() };
+            let body = if method == "HEAD" || a.status == 204 { "" } else { a.body.as_str() };
+            let vary = if vary_origin { "Vary: Origin\r\n" } else { "" };
             let msg = format!(
-                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: {}\r\n\r\n{}",
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}{}{}Connection: {}\r\n\r\n{}",
                 a.status,
                 reason(a.status),
                 a.ctype,
                 a.body.len(),
+                vary,
+                cors_hdr,
                 a.extra,
                 if close { "close" } else { "keep-alive" },
                 body
@@ -860,6 +923,8 @@ pub struct Options {
     pub queue_ms: u64,
     /// the answer cache's budget (0: off)
     pub answer_cache_mb: usize,
+    /// optional `Access-Control-Allow-Origin` header value (`None`: disabled)
+    pub cors_origin: Option<String>,
 }
 
 /// What the page cache may hold for this process: the smaller of its cgroup's cap and the memory available,
@@ -962,6 +1027,16 @@ pub fn run(data: &str, listen: &str, o: &Options) {
         first.house_numbers(),
         first.bytes() >> 20
     );
+    let cors_origin = match &o.cors_origin {
+        Some(raw) => match validate_cors_origin(raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("tachyon: {e}");
+                std::process::exit(2);
+            }
+        },
+        None => String::new(),
+    };
     let sh = Arc::new(Shared {
         current: RwLock::new(Arc::new(first)),
         started: Instant::now(),
@@ -974,6 +1049,7 @@ pub fn run(data: &str, listen: &str, o: &Options) {
         warming_active: AtomicUsize::new(0),
         io_faults: std::sync::atomic::AtomicBool::new(false),
         io_mode: std::sync::atomic::AtomicBool::new(false),
+        cors_origin,
     });
     for k in 0..o.workers + if o.workers > 0 { o.io_workers } else { 0 } {
         let sh = sh.clone();
@@ -1083,13 +1159,14 @@ pub fn run(data: &str, listen: &str, o: &Options) {
             sh.stats.connections.fetch_sub(1, Relaxed);
             sh.stats.refused.fetch_add(1, Relaxed);
             let mut s = stream;
+            let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
             let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             continue;
         }
         let mine = sh.clone();
         let spawned = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || {
+            let _cg = ConnGuard(&mine);
             connection(&mine, stream);
-            mine.stats.connections.fetch_sub(1, Relaxed);
         });
         if spawned.is_err() {
             sh.stats.connections.fetch_sub(1, Relaxed);
@@ -1112,8 +1189,22 @@ mod tests {
         assert!(check("q=wien&lat=abc&lon=16"));
         assert!(check("q=wien&lat=48"));
         assert!(check("q=wien&bbox=1,2,3"));
+        assert!(check("q=wien&lat=91&lon=16"));
+        assert!(check("q=wien&lat=48&lon=-181"));
+        assert!(check("q=wien&bbox=-181,48,17,49"));
         assert!(check("q=wien&lang=xx"));
         assert!(check("q=wien&geometry=1"));
+    }
+
+    #[test]
+    fn validates_cors_origin_and_caps_params() {
+        assert_eq!(validate_cors_origin("*").unwrap(), "*");
+        assert_eq!(validate_cors_origin("https://example.com").unwrap(), "https://example.com");
+        assert!(validate_cors_origin("").is_err());
+        assert!(validate_cors_origin("https://a.com\r\nX-Evil: 1").is_err());
+        assert!(validate_cors_origin("https://a.com https://b.com").is_err());
+        let flood = (0..200).map(|i| format!("osm_tag=k{i}:v{i}")).collect::<Vec<_>>().join("&");
+        assert_eq!(params(&flood).len(), MAX_PARAMS);
     }
 
     #[test]

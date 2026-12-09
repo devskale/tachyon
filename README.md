@@ -28,7 +28,7 @@ All 20,292 quality questions were drawn at random from the data both engines hol
 
 ## Quick start
 
-Requires Rust 1.75+.
+Prebuilt static binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with `SHA256SUMS` are attached to [GitHub Releases](https://github.com/marselnenaj/tachyon/releases), or build from source with Rust 1.75+:
 
 ```sh
 # Install from GitHub (or `cargo install --path .` from a clone)
@@ -152,6 +152,7 @@ Point any existing Photon client at Tachyon without changing request or response
 | `--expand-cache-mb <n>` | `32` | Memory budget for cached typo/word expansions. |
 | `--answer-cache-mb <n>` | `0` | Optional in-memory response cache (`0` disables it). |
 | `--queue-ms <n>` | `250` | Overload shedding threshold: queued work past this wait returns `503` with `Retry-After`; `session=` supersedes older queued keystrokes with `429`. |
+| `--cors-origin <origin>` | off | Optional `Access-Control-Allow-Origin` header (`*` or a single origin like `https://example.com`) plus `OPTIONS` preflight support. Leave unset when a reverse proxy adds CORS. |
 
 ### CLI commands
 

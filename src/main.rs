@@ -301,7 +301,8 @@ fn main() {
             // extra workers (by default as many again) search only while the data is not all in memory: being read
             // ahead, or larger than the memory the process may use, when searches wait for the disk
             let io_workers = arg(&args, "--io-workers").and_then(|v| v.parse().ok()).unwrap_or(workers);
-            let o = serve::Options { memo_mb: memo, workers, io_workers, warm, queue_ms, answer_cache_mb };
+            let cors_origin = arg(&args, "--cors-origin");
+            let o = serve::Options { memo_mb: memo, workers, io_workers, warm, queue_ms, answer_cache_mb, cors_origin };
             serve::run(&data, &arg(&args, "--listen").unwrap_or_else(|| "127.0.0.1:8789".into()), &o);
         }
         "load" if arg(&args, "--schedule").is_some() => {

@@ -2,7 +2,7 @@
 
 # Tachyon
 
-A world geocoder in one 2 MB Rust binary. No JVM, no OpenSearch, no database beside it. Drop-in [Photon](https://github.com/komoot/photon) API.
+A world geocoder in a single Rust binary. No JVM, no OpenSearch, no database beside it. Drop-in [Photon](https://github.com/komoot/photon) API.
 
 Tachyon turns typed text into addresses, house numbers, streets, towns and points of interest while you type, handling typos, missing accents, abbreviations and mixed scripts. Every country compiles into a single read-only memory-mapped file (`.idx`). The entire OpenStreetMap planet fits in **9.57 GiB** on disk, sustains **3,250 req/s on 8 GB RAM**, and still holds **625 req/s inside a hard 2 GB RAM cap** with zero OOM kills.
 

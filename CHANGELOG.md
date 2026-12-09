@@ -13,7 +13,7 @@ Security hardening, search/reverse fixes, and official multi-arch Docker support
 - **Load generator hardening:** Enforce bounded line, header, trailer, and body limits with zero-allocation draining and proper chunk-extension parsing.
 
 ### Fixes and performance
-- **Spaced house-number suffixes:** Parse spaced single-letter suffixes (`"Mariahilfer Straße 12 a"` -> `"12a"`) without merging across commas, abbreviations (`"a. M."`), or standalone postcodes.
+- **Spaced house-number suffixes (thanks to @webworkerJoshua, #6):** Parse spaced single-letter suffixes (`"Mariahilfer Straße 12 a"` -> `"12a"`) without merging across commas, abbreviations (`"a. M."`), or standalone postcodes.
 - **Geographic correctness:** Wrap longitude differences across +/-180 degrees in `metres()`, scale reverse-search longitude ring radius and early-exit reach by `cos(lat)` for high latitudes, check `bbox` on final matched house coordinates, widen PBF midpoint sums to `i64`, and index stored house cells in the grid for register-only streets.
 - **Zero-allocation house scoring:** Remove per-candidate `String` allocations in `eq_norm_num` and `in_range`.
 - **Container & Docker support (thanks to @Niek):** Minimal `FROM scratch` static musl `Dockerfile`, multi-arch `linux/amd64` and `linux/arm64` GHCR publishing (`ghcr.io/marselnenaj/tachyon`), and native POSIX `SIGTERM`/`SIGINT` handling in `tachyon serve` so containers stop immediately without `--init`.

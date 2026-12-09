@@ -1,0 +1,89 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    name: Build, test & push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: tachyon:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build a shard and answer a query
+        run: |
+          mkdir -p shards && chmod 777 shards
+          sed -n '/^const DUMP: &str = r#"/,/^"#;/p' tests/roundtrip.rs | sed '1s/^const DUMP: &str = r#"//;$d' > dump.jsonl
+          docker run --rm -i -v "$PWD/shards:/data" tachyon:test build --dump - --out /data < dump.jsonl
+          docker run -d --name tachyon -p 8789:8789 -v "$PWD/shards:/data:ro" tachyon:test
+          for i in $(seq 30); do curl -sf http://127.0.0.1:8789/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8789/health >/dev/null
+          curl -sf 'http://127.0.0.1:8789/api?q=mariahilfer+str+120&lat=48.21&lon=16.37&limit=1' | grep -q '"housenumber":"120"'
+          # serve handles SIGTERM itself, so it must stop well inside the grace period
+          start=$(date +%s); docker stop -t 2 tachyon; [ $(( $(date +%s) - start )) -lt 2 ]
+          [ "$(docker inspect -f '{{.State.ExitCode}}' tachyon)" = 0 ]
+
+      - name: Server log
+        if: always()
+        run: docker logs tachyon || true
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (amd64, arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -37,24 +37,6 @@ jobs:
       - name: Audit Cargo.lock
         run: cargo audit
 
-  docker:
-    name: Docker image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build image
-        run: docker build -t tachyon .
-      - name: Build a shard and answer a query
-        run: |
-          mkdir -p shards && chmod 777 shards
-          sed -n '/^const DUMP: &str = r#"/,/^"#;/p' tests/roundtrip.rs | sed '1s/^const DUMP: &str = r#"//;$d' > dump.jsonl
-          docker run --rm -i -v "$PWD/shards:/data" tachyon build --dump - --out /data < dump.jsonl
-          docker run -d --name tachyon -p 8789:8789 -v "$PWD/shards:/data:ro" tachyon
-          for i in $(seq 30); do curl -sf http://127.0.0.1:8789/health && break; sleep 1; done
-          curl -sf http://127.0.0.1:8789/health >/dev/null
-          curl -sf 'http://127.0.0.1:8789/api?q=mariahilfer+str+120&lat=48.21&lon=16.37&limit=1' | grep -q '"housenumber":"120"'
-          docker stop -t 2 tachyon && docker rm tachyon
-
   dependency-review:
     name: Dependency Review
     if: github.event_name == 'pull_request'

@@ -76,20 +76,20 @@ curl 'http://127.0.0.1:8789/api?q=stephansp&lat=48.21&lon=16.37&limit=1'
 
 ### Docker
 
-The image holds only the static binary (about 2.5 MB, `FROM scratch`) and runs as user `65534`.
+A prebuilt image for `linux/amd64` and `linux/arm64` is published to [`ghcr.io/marselnenaj/tachyon`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon): `latest` follows `main`, and each release tag `vX.Y.Z` is published as `X.Y.Z` and `X.Y`. The image holds only the static binary (about 2.5 MB, `FROM scratch`) and runs as user `65534`.
 
 ```sh
-docker build -t tachyon .
+docker pull ghcr.io/marselnenaj/tachyon
 
 # Build shards into ./shards (the directory must be writable by uid 65534)
 mkdir -p shards && chmod 777 shards
-zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | docker run --rm -i -v "$PWD/shards:/data" tachyon build --dump - --out /data
+zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | docker run --rm -i -v "$PWD/shards:/data" ghcr.io/marselnenaj/tachyon build --dump - --out /data
 
 # Serve them
-docker run -p 8789:8789 -v "$PWD/shards:/data:ro" tachyon
+docker run -p 8789:8789 -v "$PWD/shards:/data:ro" ghcr.io/marselnenaj/tachyon
 ```
 
-`tachyon serve` handles `SIGTERM` and `SIGINT` directly, so `docker stop` exits immediately without `--init`.
+`tachyon serve` handles `SIGTERM` and `SIGINT` directly, so `docker stop` exits immediately without `--init`. To build the image yourself: `docker build -t tachyon .`
 
 ### Build the entire planet (~22 minutes on one machine)
 

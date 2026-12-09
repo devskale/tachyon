@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.1 (2026-12-09)
+
+Security hardening, search/reverse fixes, and official multi-arch Docker support.
+
+### Security
+- **Reverse lookup DoS fix:** Deduplicate visited entries in `World::reverse` with a `HashSet` and cap visited entries per request (`25,000`), eliminating quadratic CPU exhaustion on large-radius reverse lookups near dense cities.
+- **HTTP server hardening:** Keep `force_close` separate from `Connection: keep-alive` so requests with a `Content-Length` body can never smuggle a follow-up request, and enforce a 5-second total request-head deadline against slowloris clients.
+- **Shard validation on open:** Validate all internal offset tables (`PostOff`, `AdmOff`, `AdmMemOff`, `ClsOff`, `StrBlocks`, `DictBlocks`, `GridOff`, `EntBlocks`, `GeomOff`) and word-metadata section lengths in `Shard::open` so malformed shards are rejected before going live.
+- **Builder and PBF hardening:** Sanitize `country_code` before constructing shard filenames (`^[a-z0-9_]{1,16}$`), bound PBF header and decompressed blob sizes (`64 KB` / `64 MB`), cap in-flight dump parser batches, and prune stale multi-part shard files after rebuilds.
+- **Zero-query-logging privacy:** Remove query words from `TACHYON_TRACE` output (keep word count, timings, and counts only).
+- **Load generator hardening:** Enforce bounded line, header, trailer, and body limits with zero-allocation draining and proper chunk-extension parsing.
+
+### Fixes and performance
+- **Spaced house-number suffixes:** Parse spaced single-letter suffixes (`"Mariahilfer Straße 12 a"` -> `"12a"`) without merging across commas, abbreviations (`"a. M."`), or standalone postcodes.
+- **Geographic correctness:** Wrap longitude differences across +/-180 degrees in `metres()`, scale reverse-search longitude ring radius and early-exit reach by `cos(lat)` for high latitudes, check `bbox` on final matched house coordinates, widen PBF midpoint sums to `i64`, and index stored house cells in the grid for register-only streets.
+- **Zero-allocation house scoring:** Remove per-candidate `String` allocations in `eq_norm_num` and `in_range`.
+- **Container & Docker support (thanks to @Niek):** Minimal `FROM scratch` static musl `Dockerfile`, multi-arch `linux/amd64` and `linux/arm64` GHCR publishing (`ghcr.io/marselnenaj/tachyon`), and native POSIX `SIGTERM`/`SIGINT` handling in `tachyon serve` so containers stop immediately without `--init`.
+- **Dependencies & CI:** Updated `serde` (`1.0.230`), `memmap2` (`0.9.12`), added RustSec `cargo audit`, CodeQL for Rust, Dependabot, Greptile reviews, and `SECURITY.md`.
+
 ## 0.1.0 (2026-12-09)
 
 Initial public release of **Tachyon**, a self-hosted world geocoder written in Rust with a drop-in Photon HTTP API.

@@ -1,12 +1,11 @@
 [package]
 name = "tachyon"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A geocoder for the whole world that runs on a small server"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/marselnenaj/tachyon"
-homepage = "https://github.com/marselnenaj/tachyon"
 keywords = ["geocoder", "openstreetmap", "search", "autocomplete", "address"]
 categories = ["command-line-utilities", "science::geo"]
 exclude = ["bench/", "docs/img/", "release/"]

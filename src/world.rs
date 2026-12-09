@@ -522,15 +522,20 @@ impl World {
             (d, (cx * UNIT).round() as i32, (cy * UNIT).round() as i32)
         };
         let (cx, cy) = (((lon * UNIT) as i32).div_euclid(CELL), ((lat * UNIT) as i32).div_euclid(CELL));
-        let rings = ((radius_km / 1.1).ceil() as i32).clamp(0, 6);
+        let rings_x = ((radius_km / (1.113 * cos_lat)).ceil() as i32).clamp(0, 12);
+        let rings_y = ((radius_km / 1.105).ceil() as i32).clamp(0, 6);
+        let rings = rings_x.max(rings_y);
         'shards: for (i, s) in self.shards.iter().enumerate() {
             if Some(i) == self.world || !(-1..=1).any(|dx| (-1..=1).any(|dy| s.covers(lon + dx as f64 * 0.1, lat + dy as f64 * 0.1))) {
                 continue;
             }
             for r in 0..=rings {
                 for dx in -r..=r {
+                    if dx.abs() > rings_x {
+                        continue;
+                    }
                     for dy in -r..=r {
-                        if dx.abs() != r && dy.abs() != r {
+                        if dy.abs() > rings_y || (dx.abs() != r && dy.abs() != r) {
                             continue;
                         }
                         if seen_ent.len() >= MAX_REVERSE_VISITED {
@@ -582,7 +587,7 @@ impl World {
                     }
                 }
                 // nothing in a farther ring can be nearer than what a full ring around the point has given
-                let reach = (r as f64) * 700.0;
+                let reach = (r as f64) * 700.0 * cos_lat;
                 if found.iter().filter(|f| f.0 <= reach).count() >= limit {
                     break;
                 }

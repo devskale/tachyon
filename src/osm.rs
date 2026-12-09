@@ -901,9 +901,12 @@ pub fn read(
                         for p in &pts {
                             bb = [bb[0].min(p.0), bb[1].min(p.1), bb[2].max(p.0), bb[3].max(p.1)];
                         }
-                        // a street's point is a node on it, a building's the middle of its box
-                        let (x, y) =
-                            if tag(tags, "highway").is_empty() { ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) } else { pts[pts.len() / 2] };
+                        // a street's point is a node on it, a building's the middle of its box (widen to i64 to avoid i32 overflow near +/-180 deg)
+                        let (x, y) = if tag(tags, "highway").is_empty() {
+                            (((bb[0] as i64 + bb[2] as i64) / 2) as i32, ((bb[1] as i64 + bb[3] as i64) / 2) as i32)
+                        } else {
+                            pts[pts.len() / 2]
+                        };
                         out.extend(to_place(cc, tags, b'W', id, x, y, Some(bb), areas, langs));
                     });
                     send(&mut out, true);
@@ -912,7 +915,7 @@ pub fn read(
             // states and counties as places of their own
             let mut out = Vec::new();
             for a in areas.areas.iter().filter(|a| matches!(a.level, 4 | 6)) {
-                let (x, y) = ((a.bbox[0] + a.bbox[2]) / 2, (a.bbox[1] + a.bbox[3]) / 2);
+                let (x, y) = (((a.bbox[0] as i64 + a.bbox[2] as i64) / 2) as i32, ((a.bbox[1] as i64 + a.bbox[3] as i64) / 2) as i32);
                 let f = areas.locate(x, y);
                 out.push(Place {
                     kind: Kind::Place,

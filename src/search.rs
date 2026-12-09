@@ -360,17 +360,31 @@ fn around(s: &Shard, lon: f64, lat: f64, set: &IdSet, cands: &mut Vec<u32>) {
     }
 }
 
+fn eq_norm_num(raw: &str, norm: &str) -> bool {
+    raw.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).eq(norm.chars())
+}
+
 fn in_range(rest: &str, a: u32, n: u32) -> bool {
     let Some(b) = rest.strip_prefix('-') else { return false };
-    let b: String = b.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
-    match b.parse::<u32>() {
+    let b = b.trim_start();
+    let end = b.bytes().take_while(u8::is_ascii_digit).count();
+    if end == 0 {
+        return false;
+    }
+    match b[..end].parse::<u32>() {
         Ok(b) => a <= n && n <= b && ((n - a) % 2 == 0 || n == b),
         Err(_) => false,
     }
 }
 
 pub fn metres(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
-    ((lon1 - lon2) * 111_320.0 * lat1.to_radians().cos()).hypot((lat1 - lat2) * 110_540.0)
+    let mut dlon = (lon1 - lon2) % 360.0;
+    if dlon > 180.0 {
+        dlon -= 360.0;
+    } else if dlon < -180.0 {
+        dlon += 360.0;
+    }
+    (dlon * 111_320.0 * lat1.to_radians().cos()).hypot((lat1 - lat2) * 110_540.0)
 }
 
 /// The best entries of one shard for a query. `shard` is only written into the hits.
@@ -787,9 +801,11 @@ fn run(
     for &id in cands.iter() {
         let (e, n) = s.ent_tokens(id, &mut toks, &mut cursor);
         if let Some(b) = p.bbox {
-            let (x, y) = (e.lon(), e.lat());
-            if x < b[0] || x > b[2] || y < b[1] || y > b[3] {
-                continue;
+            if e.nnum == 0 {
+                let (x, y) = (e.lon(), e.lat());
+                if x < b[0] || x > b[2] || y < b[1] || y > b[3] {
+                    continue;
+                }
             }
         }
         let (nn, nw) = (e.nn as usize, e.nw as usize);
@@ -1049,13 +1065,13 @@ fn run(
                 let mut found: Option<(u32, f32, i32, i32)> = None;
                 s.nums(&e, |i, h| {
                     if h.n == u32::MAX {
-                        if found.is_none() && norm_num(h.rest) == *q {
+                        if found.is_none() && eq_norm_num(h.rest, q) {
                             found = Some((i, 1.2, h.x, h.y));
                         }
                         return found.is_none();
                     }
                     if h.n == lead {
-                        if norm_num(h.rest) == rest {
+                        if eq_norm_num(h.rest, rest) {
                             found = Some((i, 1.2, h.x, h.y));
                             return false;
                         }
@@ -1084,11 +1100,17 @@ fn run(
                     continue;
                 }
             }
-            if e.hnr != NONE && norm_num(s.strs().get(e.hnr, &mut buf)) == *q {
+            if e.hnr != NONE && eq_norm_num(s.strs().get(e.hnr, &mut buf), q) {
                 score += 0.8;
                 continue;
             }
             missing += 1;
+        }
+        if let Some(b) = p.bbox {
+            let (fx, fy) = (hx as f64 / UNIT, hy as f64 / UNIT);
+            if fx < b[0] || fx > b[2] || fy < b[1] || fy > b[3] {
+                continue;
+            }
         }
         if missing > 0 {
             // a number the street does not have: the street itself, further down
@@ -1128,8 +1150,8 @@ fn run(
     stage::add(Stage::Score, t2);
     if TRACE.with(|t| *t) {
         eprintln!(
-            "trace {:?}: expand {} µs (ids {:?}, ranges {:?}, bytes {:?}), gather {} µs ({} candidates, order {:?}), score {} µs ({} hits)",
-            words,
+            "trace ({} words): expand {} µs (ids {:?}, ranges {:?}, bytes {:?}), gather {} µs ({} candidates, order {:?}), score {} µs ({} hits)",
+            words.len(),
             (t1 - t0).as_micros(),
             exp.iter().map(|x| x.ids.len()).collect::<Vec<_>>(),
             exp.iter().map(|x| x.range.1 - x.range.0).collect::<Vec<_>>(),

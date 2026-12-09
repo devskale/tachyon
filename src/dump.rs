@@ -504,18 +504,28 @@ fn parse_line(line: &[u8], out: &mut Vec<Event>) -> bool {
 /// the dump's order. A line that cannot be read is counted and skipped. Returns (lines, unreadable lines).
 pub fn read(input: impl Read + Send, threads: usize, mut each: impl FnMut(Event)) -> std::io::Result<(u64, u64)> {
     use std::sync::mpsc::sync_channel;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     const BATCH: usize = 4 << 20;
     let threads = threads.max(1);
+    let max_in_flight = (threads * 4) as u64;
+    let window = Arc::new((Mutex::new(0u64), Condvar::new()));
     let (to_parse, parse_rx) = sync_channel::<(u64, Vec<u8>)>(threads * 2);
     let parse_rx = Arc::new(Mutex::new(parse_rx));
     let (to_main, main_rx) = sync_channel::<(u64, Vec<Event>, u64, u64)>(threads * 2);
     std::thread::scope(|sc| {
-        // whole lines, a few megabytes at a time
+        // whole lines, a few megabytes at a time, bounded by in-flight window so `waiting` cannot grow unbounded
+        let reader_window = window.clone();
         let reader = sc.spawn(move || -> std::io::Result<()> {
             let mut rd = BufReader::with_capacity(1 << 22, input);
-            let mut seq = 0;
+            let mut seq = 0u64;
             loop {
+                {
+                    let (mu, cv) = &*reader_window;
+                    let mut emitted = mu.lock().unwrap();
+                    while seq.saturating_sub(*emitted) >= max_in_flight {
+                        emitted = cv.wait(emitted).unwrap();
+                    }
+                }
                 let mut batch: Vec<u8> = Vec::with_capacity(BATCH + (1 << 16));
                 while batch.len() < BATCH {
                     if rd.read_until(b'\n', &mut batch)? == 0 {
@@ -557,9 +567,16 @@ pub fn read(input: impl Read + Send, threads: usize, mut each: impl FnMut(Event)
             lines += l;
             bad += b;
             waiting.insert(seq, events);
+            let mut advanced = false;
             while let Some(events) = waiting.remove(&next) {
                 events.into_iter().for_each(&mut each);
                 next += 1;
+                advanced = true;
+            }
+            if advanced {
+                let (mu, cv) = &*window;
+                *mu.lock().unwrap() = next;
+                cv.notify_all();
             }
         }
         reader.join().expect("the reading thread")?;

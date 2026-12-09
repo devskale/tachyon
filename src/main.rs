@@ -56,6 +56,30 @@ fn sanitize_cc(raw: &str) -> String {
     }
 }
 
+fn prune_stale_parts(out: &Path) {
+    let fresh: Vec<PathBuf> = FRESH.with(|f| f.borrow().clone());
+    let mut built_ccs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in &fresh {
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let cc = stem.split('.').next().unwrap_or(stem);
+            built_ccs.insert(cc.to_string());
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(out) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if fresh.contains(&p) || p.extension().and_then(|e| e.to_str()) != Some("idx") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        if let Some((cc, part)) = stem.split_once('.') {
+            if built_ccs.contains(cc) && part.chars().all(|c| c.is_ascii_digit()) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 fn finish(b: Builder, out: &Path, stamp: &str) {
     if b.is_empty() {
         return;
@@ -147,6 +171,7 @@ fn build(args: &[String]) {
             t.elapsed().as_secs_f64()
         );
         finish(b, &out, &stamp);
+        prune_stale_parts(&out);
         return;
     }
     let input: Box<dyn std::io::Read + Send> = match arg(args, "--dump").as_deref() {
@@ -233,6 +258,7 @@ fn build(args: &[String]) {
         w.countries = countries.clone();
         finish(w, &out, &stamp);
     }
+    prune_stale_parts(&out);
     eprintln!("{lines} lines, {bad} unreadable, {seen} objects, {:.1} s", t.elapsed().as_secs_f64());
 }
 

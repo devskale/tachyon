@@ -1101,6 +1101,9 @@ impl Builder {
                 cells.push((cx << 16 | cy, i as u32));
             };
             push_cell(unit(d.x), unit(d.y), &mut cells);
+            for &(_, hx, hy) in &d.nums {
+                push_cell(hx, hy, &mut cells);
+            }
             for line in &d.lines {
                 for seg in line.windows(2) {
                     let (ax, ay) = seg[0];

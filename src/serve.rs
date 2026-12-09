@@ -676,13 +676,16 @@ fn read_line_limited<R: BufRead>(rd: &mut R, out: &mut String, max: usize) -> st
 }
 
 fn connection(sh: &Shared, stream: TcpStream) {
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+    const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(IDLE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let Ok(mut out) = stream.try_clone() else { return };
     let mut rd = BufReader::with_capacity(8192, stream);
     let mut line = String::new();
     loop {
+        let _ = rd.get_ref().set_read_timeout(Some(IDLE_TIMEOUT));
         match read_line_limited(&mut rd, &mut line, MAX_HEAD) {
             Ok(Some(0)) | Err(_) => return,
             Ok(None) => {
@@ -694,6 +697,7 @@ fn connection(sh: &Shared, stream: TcpStream) {
         if line.trim().is_empty() {
             continue;
         }
+        let header_deadline = Instant::now() + HEADER_TIMEOUT;
         let mut parts = line.split_whitespace();
         let (method, target, version) =
             (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
@@ -701,12 +705,15 @@ fn connection(sh: &Shared, stream: TcpStream) {
             let _ = out.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return;
         }
-        // the headers: bounded size, reject Transfer-Encoding, parse comma-separated Connection tokens
+        // the headers: bounded size and total deadline, reject Transfer-Encoding, parse comma-separated Connection tokens
         let mut size = line.len();
         let mut close = version != "HTTP/1.1";
+        let mut force_close = false;
         let mut accepts_gzip = false;
         let mut head = String::new();
         loop {
+            let Some(left) = header_deadline.checked_duration_since(Instant::now()) else { return };
+            let _ = rd.get_ref().set_read_timeout(Some(left.max(Duration::from_millis(1))));
             let rem = MAX_HEAD.saturating_sub(size);
             match read_line_limited(&mut rd, &mut head, rem) {
                 Ok(Some(0)) | Err(_) => return,
@@ -742,9 +749,9 @@ fn connection(sh: &Shared, stream: TcpStream) {
                         close = false;
                     }
                 }
-                // (a body is never expected: a request with one is answered and the connection closed)
+                // (a body is never expected: a request with one is answered and the connection closed regardless of Connection header order)
                 if k.eq_ignore_ascii_case("content-length") && v.trim() != "0" {
-                    close = true;
+                    force_close = true;
                 }
                 if k.eq_ignore_ascii_case("accept-encoding")
                     && v.split(',').any(|t| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("gzip"))
@@ -753,6 +760,7 @@ fn connection(sh: &Shared, stream: TcpStream) {
                 }
             }
         }
+        let close = close || force_close;
         let a = if method == "GET" || method == "HEAD" { dispatch(sh, &target) } else { answer(405, "text/plain", "GET only".into()) };
         let t_write = Instant::now();
         let written = if accepts_gzip && method == "GET" && a.body.len() > 1024 {

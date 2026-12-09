@@ -104,10 +104,24 @@ fn ask(conn: &mut BufReader<TcpStream>, host: &str, path: &str) -> std::io::Resu
             if n > MAX_LOAD_BODY || total.saturating_add(n) > MAX_LOAD_BODY {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP response body exceeds limit"));
             }
-            drain_exact(conn, n + 2)?;
             if n == 0 {
+                // consume optional trailer headers through the terminating blank line
+                let mut trailers = 0usize;
+                loop {
+                    if read_line_limited(conn, &mut line, MAX_LOAD_LINE)? == 0 {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    trailers += 1;
+                    if trailers > MAX_LOAD_HEADERS {
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too many HTTP trailer headers"));
+                    }
+                }
                 break;
             }
+            drain_exact(conn, n + 2)?;
             total += n;
         }
     } else if let Some(n) = length {

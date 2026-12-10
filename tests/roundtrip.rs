@@ -543,3 +543,81 @@ fn multi_shard_typo_lookup_without_map_position() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reverse_filtered_layer_street_not_crowded_out_by_houses() {
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-rev-filter", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("at", text::country_langs("at"));
+    let (lon0, lat0) = (16.41362, 48.17258);
+    // 30 streets with 10 houses each (300 houses total > old 200 pre-filter pool) plus 1 cafe POI
+    for s in 0..30u32 {
+        let slon = lon0 + (s as f64) * 0.00012;
+        let slat = lat0 + ((s % 5) as f64) * 0.00010;
+        let name = format!("Testgasse {s}");
+        b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::Street,
+            key: "highway".into(),
+            value: "residential".into(),
+            names: vec![name.clone()],
+            postcode: "1110".into(),
+            city: "Wien".into(),
+            cc: "at".into(),
+            lon: slon,
+            lat: slat,
+            importance: 0.2,
+            osm_type: b'W',
+            osm_id: 1000 + s as u64,
+            ..Default::default()
+        });
+        for h in 1..=10u32 {
+            b.add(&tachyon::build::Place {
+                kind: tachyon::build::Kind::House,
+                street: name.clone(),
+                housenumber: h.to_string(),
+                postcode: "1110".into(),
+                city: "Wien".into(),
+                cc: "at".into(),
+                lon: slon + (h as f64) * 0.00001,
+                lat: slat,
+                ..Default::default()
+            });
+        }
+    }
+    b.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Poi,
+        key: "amenity".into(),
+        value: "cafe".into(),
+        names: vec!["Kaffee Simmering".into()],
+        postcode: "1110".into(),
+        city: "Wien".into(),
+        cc: "at".into(),
+        lon: lon0 + 0.0025,
+        lat: lat0 + 0.0010,
+        importance: 0.1,
+        osm_type: b'N',
+        osm_id: 9999,
+        ..Default::default()
+    });
+    b.finish(&dir.join("at.idx"), "test").unwrap();
+    let w = World::open(&dir).unwrap();
+
+    let f_street = tachyon::world::Filter::parse(&[], &["street"]);
+    let streets = w.reverse_filtered(lon0, lat0, 50, 0.5, Some(&f_street));
+    assert_eq!(streets.len(), 30);
+    assert!(streets.iter().all(|h| w.keeps(&f_street, h)));
+
+    let f_house = tachyon::world::Filter::parse(&[], &["house"]);
+    let houses = w.reverse_filtered(lon0, lat0, 20, 0.5, Some(&f_house));
+    assert_eq!(houses.len(), 20);
+    assert!(houses.iter().all(|h| w.keeps(&f_house, h)));
+
+    let f_cafe = tachyon::world::Filter::parse(&["amenity:cafe"], &[]);
+    let cafes = w.reverse_filtered(lon0, lat0, 10, 0.5, Some(&f_cafe));
+    assert_eq!(cafes.len(), 1);
+    let j: serde_json::Value = serde_json::from_str(&w.photon_json(&cafes, "de")).unwrap();
+    assert_eq!(j["features"][0]["properties"]["name"], "Kaffee Simmering");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

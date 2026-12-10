@@ -1031,6 +1031,9 @@ impl Shard {
         let n = get(b, &mut p) as usize;
         Adm { city, district, county, state, cc, locality, near: &b[p..p + n], far: &b[p + n..] }
     }
+    pub fn n_classes(&self) -> usize {
+        cast::<u32>(self.s(Sec::ClsOff)).len().saturating_sub(1)
+    }
     pub fn class(&self, id: u32) -> Class<'_> {
         let off: &[u32] = cast(self.s(Sec::ClsOff));
         let b = &self.s(Sec::ClsData)[off[id as usize] as usize..off[id as usize + 1] as usize];

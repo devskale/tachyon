@@ -555,11 +555,7 @@ fn handle(sh: &Shared, target: &str) -> Answer {
             let t = Instant::now();
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let t_search = Instant::now();
-                let mut hits = w.reverse(lon, lat, if filter.is_empty() { limit } else { 200 }, radius);
-                if !filter.is_empty() {
-                    hits.retain(|h| w.keeps(&filter, h));
-                    hits.truncate(limit);
-                }
+                let hits = w.reverse_filtered(lon, lat, limit, radius, (!filter.is_empty()).then_some(&filter));
                 stage::add(Stage::Search, t_search);
                 let t_json = Instant::now();
                 let body = w.photon_json(&hits, &lang);

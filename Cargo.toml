@@ -1,6 +1,6 @@
 [package]
 name = "tachyon"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 description = "A geocoder for the whole world that runs on a small server"
 license = "MIT"

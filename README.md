@@ -134,7 +134,7 @@ Point any existing Photon client at Tachyon without changing request or response
 | Endpoint | Key parameters | What it returns |
 | --- | --- | --- |
 | `GET /api` | `q`, `lat`, `lon`, `zoom`, `limit`, `lang` (`en`, `de`, `fr`, `it`), `bbox`, `osm_tag`, `layer`, `session` | Photon GeoJSON (`Accept-Encoding: gzip` cuts wire size by ~75 %). `X-Shards` lists queried shards. |
-| `GET /reverse` | `lon`, `lat`, `limit`, `radius`, `lang`, `osm_tag`, `layer` | Nearest house, POI, street or place in Photon GeoJSON. |
+| `GET /reverse` | `lon`, `lat`, `limit`, `radius` (km, default `1.0`, clamped `0.01`-`5.0`), `lang`, `osm_tag`, `layer` | Nearest house, POI, street or place in Photon GeoJSON. |
 | `GET /structured` | `street`, `housenumber`, `postcode`, `city`, `district`, `county`, `state`, `countrycode` | Structured address lookup in Photon GeoJSON. |
 | `GET /status` | none | Service status and newest shard `import_date`. |
 | `GET /health` | none | `503` while hot sections warm, `200` once ready, with shard list and recent latency percentiles. |

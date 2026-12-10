@@ -601,14 +601,36 @@ impl World {
     /// What is at a point: the nearest house numbers, streets, places and objects, nearest first.
     /// Uses stored simplified street polylines when present so long streets match anywhere along their length.
     pub fn reverse(&self, lon: f64, lat: f64, limit: usize, radius_km: f64) -> Vec<Hit> {
+        self.reverse_filtered(lon, lat, limit, radius_km, None)
+    }
+
+    /// Reverse lookup with an optional Photon `Filter` applied inside the spatial search, so excluded layers
+    /// (such as house numbers when `layer=street` is requested) never crowd out matching hits or waste work.
+    pub fn reverse_filtered(&self, lon: f64, lat: f64, limit: usize, radius_km: f64, filter: Option<&Filter>) -> Vec<Hit> {
         // A street polyline runs along the full road corridor, so a tap near a house or POI beside the road often
         // lands slightly closer to the street centreline than to the building point. A small rank offset keeps
         // houses and objects right at the point ahead of their road while empty road taps still find the street.
         const STREET_BIAS_M: f64 = 20.0;
         const MAX_REVERSE_VISITED: usize = 25_000;
+        let f = filter.filter(|f| !f.is_empty());
+        let allow_houses = f.is_none_or(Filter::allows_house_number);
+        let has_tag_filter = f.is_some_and(|f| !f.include.is_empty() || !f.exclude.is_empty());
+        // Precompute per-layer acceptance once so inner grid cells never compare layer strings.
+        let (allow_street_layer, allow_poi_layer, allow_place_atype) = match f.filter(|f| !f.layers.is_empty()) {
+            None => (true, true, [true; 9]),
+            Some(f) => {
+                let mut at = [false; 9];
+                for (idx, name) in ATYPE.iter().enumerate() {
+                    at[idx] = f.layers.iter().any(|l| l == name);
+                }
+                (f.layers.iter().any(|l| l == "street"), f.layers.iter().any(|l| l == "house"), at)
+            }
+        };
+        let max_d = radius_km * 1000.0;
         let mut found: Vec<(f64, f64, Hit)> = Vec::new();
         let mut seen_ent: std::collections::HashSet<(u16, u32)> = std::collections::HashSet::new();
         let mut pts: Vec<(i32, i32)> = Vec::new();
+        let (mut kbuf, mut vbuf) = (String::new(), String::new());
         let cos_lat = lat.to_radians().cos().max(0.05);
         let seg_dist = |ax: f64, ay: f64, bx: f64, by: f64| -> (f64, i32, i32) {
             let kx = 111_320.0 * cos_lat;
@@ -628,6 +650,15 @@ impl World {
             if Some(i) == self.world || !(-1..=1).any(|dx| (-1..=1).any(|dy| s.covers(lon + dx as f64 * 0.1, lat + dy as f64 * 0.1))) {
                 continue;
             }
+            if let Some(want_cc) = f.and_then(|f| f.country.as_deref()) {
+                if !s.meta.cc.is_empty() && !want_cc.eq_ignore_ascii_case(&s.meta.cc) {
+                    continue;
+                }
+            }
+            // Lazy per-class cache (0=unknown, 1=rejected, 2=accepted) so osm_tag filters decompress each
+            // distinct class at most once per shard instead of once per visited entry.
+            let mut class_ok: Vec<u8> = if has_tag_filter { vec![0u8; s.n_classes()] } else { Vec::new() };
+            let strs = s.strs();
             for r in 0..=rings {
                 for dx in -r..=r {
                     if dx.abs() > rings_x {
@@ -648,6 +679,45 @@ impl World {
                                 return;
                             }
                             let e = s.ent(id);
+                            let mut entry_ok = match e.kind {
+                                1 => allow_street_layer,
+                                0 => allow_place_atype[(e.rank & 15).min(8) as usize],
+                                _ => allow_poi_layer,
+                            };
+                            let mut cc_ok: Option<bool> = None;
+                            if let Some(want_cc) = f.and_then(|f| f.country.as_deref()) {
+                                if entry_ok || (allow_houses && e.nnum > 0) {
+                                    let cc = if e.adm != NONE { s.str(s.adm(e.adm).cc).unwrap_or_default() } else { s.meta.cc.clone() };
+                                    let ok = want_cc.eq_ignore_ascii_case(&cc);
+                                    cc_ok = Some(ok);
+                                    if !ok {
+                                        entry_ok = false;
+                                    }
+                                }
+                            }
+                            if entry_ok && has_tag_filter {
+                                let cid = e.class as usize;
+                                let mut cached = class_ok.get(cid).copied().unwrap_or(0);
+                                if cached == 0 {
+                                    let flt = f.unwrap();
+                                    let class = s.class(e.class);
+                                    let k = strs.get(class.key, &mut kbuf);
+                                    let v = strs.get(class.value, &mut vbuf);
+                                    let is = |p: &(Option<String>, Option<String>)| {
+                                        p.0.as_deref().is_none_or(|x| x == k) && p.1.as_deref().is_none_or(|x| x == v)
+                                    };
+                                    let ok = (flt.include.is_empty() || flt.include.iter().any(is)) && !flt.exclude.iter().any(is);
+                                    cached = if ok { 2 } else { 1 };
+                                    if let Some(slot) = class_ok.get_mut(cid) {
+                                        *slot = cached;
+                                    }
+                                }
+                                entry_ok = cached == 2;
+                            }
+                            let want_nums = allow_houses && e.nnum > 0 && cc_ok.unwrap_or(true);
+                            if !entry_ok && !want_nums {
+                                return;
+                            }
                             let (mut m, mut hx, mut hy) = (search::metres(lon, lat, e.lon(), e.lat()), e.x, e.y);
                             if e.kind == 1 {
                                 s.geom(id, e.x, e.y, &mut pts, |line| {
@@ -664,15 +734,14 @@ impl World {
                                     }
                                 });
                             }
-                            if m <= radius_km * 1000.0 {
+                            if entry_ok && m <= max_d {
                                 let rank = if e.kind == 1 { m + STREET_BIAS_M } else { m };
                                 found.push((rank, m, Hit { shard: i as u16, ent: id, num: NONE, score: 0.0, x: hx, y: hy }));
                             }
                             // a street's houses lie around its line or point; keep up to `limit` (capped at 5)
                             // nearest houses on the street so top-N reverse answers do not drop adjacent houses
-                            if e.nnum > 0 && m < 3000.0 {
+                            if want_nums && m < 3000.0 {
                                 let keep = limit.clamp(1, 5);
-                                let max_d = radius_km * 1000.0;
                                 let mut top = [(f64::INFINITY, 0u32, 0i32, 0i32); 5];
                                 let mut ntop = 0usize;
                                 s.nums(&e, |k, n| {
@@ -965,6 +1034,15 @@ impl Filter {
     }
     pub fn is_empty(&self) -> bool {
         self.include.is_empty() && self.exclude.is_empty() && self.layers.is_empty() && self.country.is_none()
+    }
+    /// Whether house-number hits (`osm_key=place`, `osm_value=house`, `layer=house`) can pass this filter.
+    pub fn allows_house_number(&self) -> bool {
+        let is = |p: &(Option<String>, Option<String>)| {
+            p.0.as_ref().is_none_or(|x| x == "place") && p.1.as_ref().is_none_or(|x| x == "house")
+        };
+        (self.include.is_empty() || self.include.iter().any(is))
+            && !self.exclude.iter().any(is)
+            && (self.layers.is_empty() || self.layers.iter().any(|l| l == "house"))
     }
 }
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.8 (2026-12-10)
+
+In-search filtering for `/reverse` (fixing `layer` / `osm_tag` truncation and speeding up filtered reverse lookups by +47 % to +66 %), consistent decimal MB formatting across CLI commands, and `/reverse` radius unit docs. Thanks to @devskale (#17) and @rxolve (#16).
+
+### Fixes and performance
+- **In-search `/reverse` filtering (#17):** Added `World::reverse_filtered` and wired `GET /reverse` directly into it instead of pulling a fixed 200-candidate pool and post-filtering. Excluded layers (such as house numbers when `layer=street` or `osm_tag=amenity` is requested) no longer fill the candidate pool or trigger house-number scans, precomputed layer flags reject non-matching kinds before distance math, and a lazy per-class cache evaluates each distinct `osm_tag` class at most once per shard instead of once per visited entry. Works immediately on existing `v3` shards without rebuilding.
+- **Consistent decimal `MB` output (#16):** `tachyon build` and `tachyon serve` now format byte sizes as decimal `MB` (`bytes as f64 / 1e6`, one decimal place) matching `tachyon info`, so all three commands report the same number and small shards show `0.5 MB` instead of `0 MB`.
+- **Docs (#17):** Documented `radius` unit and bounds (`km`, default `1.0`, clamped `0.01`-`5.0`) in the `GET /reverse` endpoint table in `README.md`.
+
+### Before vs after (`v0.1.7` vs `v0.1.8`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.7` | `v0.1.8` | Delta |
+| --- | ---: | ---: | ---: |
+| **Grillgasse 22, Wien (`layer=street`, `limit=50`, `radius=0.5`)** | 17 unique streets (357 us) | **50 unique streets** (**233 us**) | **Fixed (#17), -35 % latency** |
+| **`/reverse?layer=street` throughput** (`at.idx`, 8 workers) | 25,861 req/s (p50 0.21 ms / p95 1.00 ms) | **38,113 req/s** (**p50 0.14 ms / p95 0.70 ms**) | **+47.38 %** |
+| **`/reverse?osm_tag=amenity` throughput** (`at.idx`, 8 workers) | 27,696 req/s (p50 0.18 ms / p95 1.01 ms) | **45,916 req/s** (**p50 0.09 ms / p95 0.68 ms**) | **+65.79 %** |
+| **`/reverse` unfiltered throughput** (`at.idx`, 8 workers) | 31,401 req/s (p50 0.14 ms / p95 0.97 ms) | 31,070 req/s (p50 0.14 ms / p95 0.99 ms) | -1.05 % (p50 unchanged) |
+| **`/api` DE forward throughput** (`de.idx`, 8 workers) | 13,677 req/s (p50 0.21 ms / p95 2.21 ms) | 13,652 req/s (p50 0.21 ms / p95 2.22 ms) | -0.18 % (unchanged) |
+| **AT / GR reverse accuracy** (`at-reverse-8`, `gr-reverse-8`) | 329/434 (AT), 328/440 (GR) | 329/434 (AT), 328/440 (GR) | 0 regressions |
+
 ## 0.1.7 (2026-12-10)
 
 Per-house postcode preservation on multi-postcode streets, typo-tolerant routing for regional multi-shard deployments without a map position, and consensus voting for localized admin names. Thanks to @heldchen (Thomas, #14, #15).

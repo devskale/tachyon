@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.7 (2026-12-10)
+
+Per-house postcode preservation on multi-postcode streets, typo-tolerant routing for regional multi-shard deployments without a map position, and consensus voting for localized admin names. Thanks to @heldchen (Thomas, #14, #15).
+
+### Fixes and data quality
+- **Per-house postcode preservation (#14):** When a street spans multiple postcodes or merges an early segment carrying a minority/PO-box postcode (e.g. `Bahnhofstrasse 21, 8200 Schaffhausen` returning `8201` or `Bahnhofstrasse 17, 8001 Zurich` returning `8021`), `Builder::attach_houses` now assigns the majority house postcode to the main street and splits houses with a different explicit postcode into dedicated postcode pieces so every house returns its exact postcode from the dump (requires rebuilding shards; adds only +0.09 % entries on Germany).
+- **Typo-tolerant routing on regional multi-shard deployments (#15):** When searching without `lat`/`lon` across multiple country shards without `world.idx` (e.g. `ch.idx` + `li.idx`, or any regional setup with up to 16 country shards) or with a regional `bbox`, fall back to typo-tolerant search across the bounded candidate shards whenever exact-word routing finds no hits. Exact queries keep their single-shard fast path (`X-Shards: ch`), and large planet deployments without a regional `bbox` never fan out. Works immediately on existing `v3` shards without rebuilding.
+- **Consensus voting for localized admin names:** Replaced first-seen `or_insert` in `Builder` with per-`(adm, field, lang)` majority voting against the local name so a single mistagged border object in a Photon dump (e.g. a shop with `addr:city=Ismaning` inside `Unterfohring`) cannot poison the shared admin tuple for an entire town. Also keeps country names ahead of translated state/county names in `far` and trims 4-word builder-time dictionary compounds (already handled at query time since `v0.1.2`), shrinking rebuilt `de.idx` from 605 MB to 590 MB and trimming 246k noise words.
+
+### Before vs after (`v0.1.6` vs `v0.1.7`, release build)
+
+Measured on the same machine (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`):
+
+| Metric | `v0.1.6` | `v0.1.7` | Delta |
+| --- | ---: | ---: | ---: |
+| **Swiss house postcodes (#14)** (rebuilt CH+LI) | `8201` (Schaffhausen), `8021` (Zurich) | **`8200`** (Schaffhausen), **`8001`** (Zurich) | **Fixed (#14)** |
+| **Multi-shard typo without map position (#15)** (`ch+li`, `lausanme`) | Empty (`X-Shards` empty) | **`Lausanne`** (`X-Shards: ch,li`, exact `lausanne` stays `ch`) | **Fixed (#15)** |
+| **DE sealed accuracy** (5,210 queries, existing shard) | 4,836 Top-1 (92.82 %), MRR 0.9386 | **4,836** Top-1 (**92.82 %**), MRR **0.9386** | 0 regressions |
+| **DE sealed accuracy** (5,210 queries, rebuilt `de.idx`) | 4,836 Top-1 (old shard) | **4,834** Top-1 (rebuilt shard, 590 MB) | Level (`+0.000 [-0.001, +0.001]`) |
+| **DE throughput** (`de.idx`, 8 workers) | 13,748 req/s (p50 0.21 ms / p95 2.21 ms) | 13,740 req/s (p50 0.21 ms / p95 2.21 ms) | -0.06 % (unchanged) |
+| **AT throughput** (`at.idx`, 8 workers) | 28,982 req/s (p50 0.12 ms / p95 1.13 ms) | 28,991 req/s (p50 0.12 ms / p95 1.13 ms) | +0.03 % (unchanged) |
+| **World throughput** (220 shards, DE load) | 8,504 req/s (p50 0.41 ms / p95 3.31 ms) | 8,504 req/s (p50 0.40 ms / p95 3.31 ms) | +0.00 % (unchanged) |
+
 ## 0.1.6 (2026-12-10)
 
 English/translated place-name ranking fix, localized administrative fields (`city`, `district`, `county`, `state`, `locality`), and byte-reproducible PBF and Austrian address-register builds. Thanks to @weiserhase (Jan Keller, #8, #9, PR #11, PR #12) and @kamenxrider (#10).

@@ -198,6 +198,61 @@ impl World {
         out
     }
 
+    /// Country shards whose one-degree cells overlap `b` (`[west, south, east, north]`), largest first.
+    fn shards_in_bbox(&self, b: [f64; 4]) -> Vec<usize> {
+        let [w, s, e, n] = b;
+        if !w.is_finite() || !s.is_finite() || !e.is_finite() || !n.is_finite() || w > e || s > n {
+            return Vec::new();
+        }
+        let y0 = ((s + 90.0).floor() as i32).clamp(0, 179);
+        let y1 = ((n + 90.0).floor() as i32).clamp(0, 179);
+        let x0 = ((w + 180.0).floor() as i32).clamp(0, 359);
+        let x1 = ((e + 180.0).floor() as i32).clamp(0, 359);
+        let mut seen = vec![false; self.shards.len()];
+        let mut out: Vec<(u64, usize)> = Vec::new();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let c = (y * 360 + x) as usize;
+                for &i in &self.cell_shards[self.cells[c] as usize..self.cells[c + 1] as usize] {
+                    let i = i as usize;
+                    if Some(i) != self.world && !seen[i] {
+                        seen[i] = true;
+                        out.push((self.shards[i].meta.entries, i));
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by(|a, b| b.cmp(a));
+        out.into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// Bounded set of country shards for typo-tolerant fallback when exact word routing yields nothing:
+    /// either the shards overlapping `p.bbox` (when at most 16 overlap, capped at 8), or all country shards
+    /// in a regional deployment (at most 16 country shards). Returns empty on large planet deployments
+    /// without a regional `bbox` so routing never fans out across hundreds of shards.
+    fn fallback_shards(&self, p: &Query) -> Vec<usize> {
+        const REGIONAL_CAP: usize = 16;
+        if let Some(b) = p.bbox {
+            let in_bbox = self.shards_in_bbox(b);
+            if !in_bbox.is_empty() && in_bbox.len() <= REGIONAL_CAP {
+                return in_bbox.into_iter().take(8).collect();
+            }
+            return Vec::new();
+        }
+        let mut country: Vec<(u64, usize)> = self
+            .shards
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| Some(i) != self.world)
+            .map(|(i, s)| (s.meta.entries, i))
+            .collect();
+        if country.len() <= REGIONAL_CAP {
+            country.sort_unstable_by(|a, b| b.cmp(a));
+            return country.into_iter().map(|(_, i)| i).collect();
+        }
+        Vec::new()
+    }
+
     /// The shards a query without a map position goes to, and how many of them were chosen for knowing every
     /// word as typed.
     fn route(&self, p: &Query) -> (Vec<usize>, usize) {
@@ -219,6 +274,11 @@ impl World {
         if picked.is_empty() {
             self.guess(p).into_iter().for_each(|i| pick(i, &mut picked));
             guessed = picked.len();
+        }
+        // regional deployments without a world shard (or regional bbox searches): when exact word routing finds
+        // no shard, fall back to typo-tolerant search across the bounded candidate shards
+        if picked.is_empty() && self.world.is_none() && p.typos {
+            picked = self.fallback_shards(p);
         }
         if let Some(w) = self.world {
             picked.insert(0, w);
@@ -275,7 +335,24 @@ impl World {
             return self.search_view(p, lon, lat);
         }
         let (shards, guessed) = self.route(p);
-        self.ask(p, &shards, guessed)
+        let (hits, mut asked) = self.ask(p, &shards, guessed);
+        if hits.is_empty() && p.typos && self.shards.len() > 1 {
+            let fallback = self.fallback_shards(p);
+            let retry: Vec<usize> = fallback
+                .into_iter()
+                .filter(|&i| !asked.contains(&i) || (guessed > 0 && Some(i) != self.world))
+                .collect();
+            if !retry.is_empty() {
+                let (more, more_asked) = self.ask(p, &retry, 0);
+                for i in more_asked {
+                    if !asked.contains(&i) {
+                        asked.push(i);
+                    }
+                }
+                return (more, asked);
+            }
+        }
+        (hits, asked)
     }
 
     /// A search with the map's view: the shards nearest its centre first, more only when they have no answer
@@ -386,10 +463,16 @@ impl World {
     /// The largest shards that know every word as typed (the last a beginning), at most six.
     /// Pre-filters through each shard's compact `WordBloom` so irrelevant shards never fault in their dictionaries.
     fn guess(&self, p: &Query) -> Vec<usize> {
+        let bbox_shards = p.bbox.map(|b| self.shards_in_bbox(b));
         let mut known: Vec<(u64, usize)> = Vec::new();
         for (i, s) in self.shards.iter().enumerate() {
             if Some(i) == self.world {
                 continue;
+            }
+            if let Some(ref allowed) = bbox_shards {
+                if !allowed.contains(&i) {
+                    continue;
+                }
             }
             let words = search::words_of(&p.q, s.meta.langs);
             let n = words.len();

@@ -161,7 +161,9 @@ pub struct Builder {
     class_at: HashMap<(u32, u32), u32>,
     adms: Vec<[u32; 6]>,
     adm_at: HashMap<[u32; 6], u32>,
-    adm_langs: BTreeMap<(u32, u8, u8), u32>,
+    adm_seen: Vec<u32>,
+    /// consensus tally per (adm, field, lang): (votes matching local name, candidate alt str_id, alt Boyer-Moore count)
+    adm_lang_votes: HashMap<(u32, u8, u8), (u32, u32, u32)>,
     drafts: Vec<Draft>,
     houses: Vec<House>,
     street_at: HashMap<(u32, u32, u32), u32>,
@@ -201,7 +203,8 @@ impl Builder {
             class_at: HashMap::new(),
             adms: Vec::new(),
             adm_at: HashMap::new(),
-            adm_langs: BTreeMap::new(),
+            adm_seen: Vec::new(),
+            adm_lang_votes: HashMap::new(),
             drafts: Vec::new(),
             houses: Vec::new(),
             street_at: HashMap::new(),
@@ -229,6 +232,7 @@ impl Builder {
             return a;
         }
         self.adms.push(k);
+        self.adm_seen.push(0);
         self.adm_at.insert(k, self.adms.len() as u32 - 1);
         self.adms.len() as u32 - 1
     }
@@ -291,6 +295,7 @@ impl Builder {
     pub fn add(&mut self, p: &Place) {
         let (x, y) = (e7(p.lon), e7(p.lat));
         let adm = self.adm(&p.city, &p.district, &p.county, &p.state, &p.cc, &p.locality);
+        self.adm_seen[adm as usize] = self.adm_seen[adm as usize].saturating_add(1);
         if !p.adm_langs.is_empty() {
             let cur = self.adms[adm as usize];
             for (field, lc, val) in &p.adm_langs {
@@ -303,9 +308,23 @@ impl Builder {
                     4 => 5,
                     _ => continue,
                 };
-                if !v.is_empty() && cur[slot] != 0 && self.strs.get(cur[slot]) != v {
+                if v.is_empty() || cur[slot] == 0 {
+                    continue;
+                }
+                if self.strs.get(cur[slot]) == v {
+                    let e = self.adm_lang_votes.entry((adm, *field, *lc)).or_insert((0, 0, 0));
+                    e.0 = e.0.saturating_add(1);
+                } else {
                     let s_id = self.strs.id(v);
-                    self.adm_langs.entry((adm, *field, *lc)).or_insert(s_id);
+                    let e = self.adm_lang_votes.entry((adm, *field, *lc)).or_insert((0, 0, 0));
+                    if e.2 == 0 {
+                        e.1 = s_id;
+                        e.2 = 1;
+                    } else if e.1 == s_id {
+                        e.2 = e.2.saturating_add(1);
+                    } else {
+                        e.2 -= 1;
+                    }
                 }
             }
         }
@@ -482,11 +501,16 @@ impl Builder {
         let mut tally: HashMap<(u32, u32), u32> = HashMap::new();
         // (and the county, state and locality a register does not name, from its houses on the map)
         let mut above: HashMap<u32, (u32, u32, u32)> = HashMap::new();
+        // majority postcode of houses on each non-register street (fixes merged multi-postcode streets
+        // where an early way segment carried a minority/PO-box postcode)
+        let mut pc_tally: HashMap<(u32, u32), u32> = HashMap::new();
         for h in &houses {
             let part = self.adms[h.adm as usize][1];
-            if let Some(t) = self.street_of(h) {
+            let Some(t) = self.street_of(h) else { continue };
+            let d = &self.drafts[t as usize];
+            if d.register {
                 let ha = self.adms[h.adm as usize];
-                if self.drafts[t as usize].register && (ha[3] != empty || ha[5] != empty) {
+                if ha[3] != empty || ha[5] != empty {
                     let e = above.entry(t).or_insert((empty, empty, empty));
                     if e.0 == empty && ha[2] != empty {
                         e.0 = ha[2];
@@ -498,15 +522,11 @@ impl Builder {
                         e.2 = ha[5];
                     }
                 }
-            }
-            if part == empty {
-                continue;
-            }
-            if let Some(t) = self.street_of(h) {
-                let d = &self.drafts[t as usize];
-                if d.register && self.adms[d.adm as usize][1] == empty {
+                if part != empty && self.adms[d.adm as usize][1] == empty {
                     *tally.entry((t, part)).or_default() += 1;
                 }
+            } else if h.postcode != empty {
+                *pc_tally.entry((t, h.postcode)).or_default() += 1;
             }
         }
         let mut most: HashMap<u32, (u32, u32)> = HashMap::new();
@@ -516,15 +536,28 @@ impl Builder {
                 *m = (n, part);
             }
         }
+        let mut most_pc: HashMap<u32, (u32, bool, u32)> = HashMap::new();
+        for (&(t, pc), &n) in &pc_tally {
+            let keep = self.drafts[t as usize].postcode == pc;
+            let m = most_pc.entry(t).or_insert((0, false, pc));
+            if (n, keep, self.strs.get(pc)) > (m.0, m.1, self.strs.get(m.2)) {
+                *m = (n, keep, pc);
+            }
+        }
         // in street order: new tuples are numbered as they are first seen, and a HashMap's order changes per run
         let mut most: Vec<_> = most.into_iter().collect();
         most.sort_unstable_by_key(|e| e.0);
         let mut above: Vec<_> = above.into_iter().collect();
         above.sort_unstable_by_key(|e| e.0);
+        let mut most_pc: Vec<_> = most_pc.into_iter().collect();
+        most_pc.sort_unstable_by_key(|e| e.0);
         for (t, (_, part)) in most {
             let mut k = self.adms[self.drafts[t as usize].adm as usize];
             k[1] = part;
             self.drafts[t as usize].adm = self.adm_of(k);
+        }
+        for (t, (_, _, pc)) in most_pc {
+            self.drafts[t as usize].postcode = pc;
         }
         for (t, (county, state, loc)) in above {
             let mut k = self.adms[self.drafts[t as usize].adm as usize];
@@ -551,9 +584,16 @@ impl Builder {
             let mut target = self.street_of(h);
             if let Some(t) = target {
                 let d = &self.drafts[t as usize];
-                if part != empty && self.adms[d.adm as usize][1] != part {
-                    let (p_osm_type, p_osm_id, p_class) = (d.osm_type, d.osm_id, d.class);
-                    let piece = *part_at.entry((h.key, city, h.postcode, part)).or_insert_with(|| {
+                let d_part = self.adms[d.adm as usize][1];
+                let diff_part = part != empty && d_part != part;
+                let diff_pc = !d.register && h.postcode != empty && d.postcode != h.postcode;
+                if diff_part || diff_pc {
+                    let (p_osm_type, p_osm_id, p_class, p_imp) = (d.osm_type, d.osm_id, d.class, d.imp);
+                    let piece_part = if part != empty { part } else { d_part };
+                    let piece_pc = if h.postcode != empty { h.postcode } else { d.postcode };
+                    let piece_adm = if part != empty { h.adm } else { d.adm };
+                    let piece_imp = if diff_pc && !diff_part { (p_imp - 0.02).max(0.05) } else { 0.05 };
+                    let piece = *part_at.entry((h.key, city, piece_pc, piece_part)).or_insert_with(|| {
                         let id = self.drafts.len() as u32;
                         self.drafts.push(Draft {
                             kind: Kind::Street as u8,
@@ -566,12 +606,12 @@ impl Builder {
                             name_en: 0,
                             street: 0,
                             hnr: 0,
-                            postcode: h.postcode,
-                            adm: h.adm,
+                            postcode: piece_pc,
+                            adm: piece_adm,
                             x: h.x,
                             y: h.y,
                             ext: [0; 4],
-                            imp: 0.05,
+                            imp: piece_imp,
                             span: 0.0,
                             osm_id: p_osm_id,
                             nums: Vec::new(),
@@ -701,7 +741,7 @@ impl Builder {
                 push(words.id(w), &mut nn, 40);
             }
             let nw = nn.len() as u8;
-            let join = (2..=4).contains(&disp.len()) && disp.iter().all(|w| plain(w)) && disp.concat().len() <= 40;
+            let join = (2..=3).contains(&disp.len()) && disp.iter().all(|w| plain(w)) && disp.concat().len() <= 30;
             if join {
                 push(words.id(&disp.concat()), &mut xx, 24);
             }
@@ -710,7 +750,7 @@ impl Builder {
                 for w in &ws {
                     push(words.id(w), &mut nn, 40);
                 }
-                if (2..=4).contains(&ws.len()) && ws.iter().all(|w| plain(w)) && ws.concat().len() <= 40 {
+                if (2..=3).contains(&ws.len()) && ws.iter().all(|w| plain(w)) && ws.concat().len() <= 30 {
                     push(words.id(&ws.concat()), &mut xx, 24);
                 }
             }
@@ -745,18 +785,27 @@ impl Builder {
             tok.extend_from_slice(&cc);
         }
         tok_at.push(tok.len() as u32);
+        // Resolve translated admin names by consensus: reject minority/outlier tags (e.g. a border node whose
+        // addr:city disagrees with its enclosing boundary) so one mistagged object cannot poison a shared adm tuple.
+        let mut adm_langs: BTreeMap<(u32, u8, u8), u32> = BTreeMap::new();
+        for (&(adm, field, lc), &(local_votes, cand, alt_votes)) in &self.adm_lang_votes {
+            let seen = self.adm_seen.get(adm as usize).copied().unwrap_or(0);
+            if cand != 0 && alt_votes > local_votes && (seen < 4 || alt_votes.saturating_mul(4) >= seen) {
+                adm_langs.insert((adm, field, lc), cand);
+            }
+        }
         let mut adm_words: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(self.adms.len());
         for (adm_i, a) in self.adms.iter().enumerate() {
             let mut near = Vec::new();
             let mut near_strs = vec![a[0], a[1], a[5]];
-            let mut far_strs = vec![a[2], a[3]];
-            for (&(_, field, _), &s_id) in self.adm_langs.range((adm_i as u32, 0, 0)..=(adm_i as u32, 4, 3)) {
+            let mut far_extra: Vec<u32> = Vec::new();
+            for (&(_, field, _), &s_id) in adm_langs.range((adm_i as u32, 0, 0)..=(adm_i as u32, 4, 3)) {
                 if matches!(field, 0 | 1 | 4) {
                     if !near_strs.contains(&s_id) {
                         near_strs.push(s_id);
                     }
-                } else if !far_strs.contains(&s_id) {
-                    far_strs.push(s_id);
+                } else if s_id != a[2] && s_id != a[3] && !far_extra.contains(&s_id) {
+                    far_extra.push(s_id);
                 }
             }
             for f in near_strs {
@@ -770,10 +819,11 @@ impl Builder {
                 }
             }
             let mut far = Vec::new();
-            let mut texts: Vec<String> = far_strs.into_iter().map(|f| strs.get(f).to_string()).collect();
+            let mut texts: Vec<String> = vec![strs.get(a[2]).to_string(), strs.get(a[3]).to_string()];
             if let Some(c) = self.countries.get(strs.get(a[4])) {
                 texts.extend(c.values().cloned());
             }
+            texts.extend(far_extra.into_iter().map(|f| strs.get(f).to_string()));
             for f in &texts {
                 for w in text::words(f, langs) {
                     for w in std::iter::once(text::translit(&w)).flatten().chain(std::iter::once(w.clone())) {
@@ -861,7 +911,7 @@ impl Builder {
         for a in &self.adms {
             a.iter().for_each(|&s| used[s as usize] = true);
         }
-        for &s in self.adm_langs.values() {
+        for &s in adm_langs.values() {
             used[s as usize] = true;
         }
         for (k, v) in classes {
@@ -1306,8 +1356,8 @@ impl Builder {
         w.section_u64(Sec::LangNames, &lnames)?;
 
         // translated administrative names (en, de, fr, it) per adm tuple when different from local name
-        let mut adm_lnames: Vec<u64> = Vec::with_capacity(self.adm_langs.len());
-        for (&(adm, field, lc), &s) in &self.adm_langs {
+        let mut adm_lnames: Vec<u64> = Vec::with_capacity(adm_langs.len());
+        for (&(adm, field, lc), &s) in &adm_langs {
             let ls = sid[s as usize];
             if ls != NONE && ls < (1 << 28) && (adm as u64) < (1 << 28) && field < 5 && lc < 4 {
                 let tag = ((adm as u64) << 8) | ((field as u64) << 4) | (lc as u64);

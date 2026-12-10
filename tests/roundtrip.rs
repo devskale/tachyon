@@ -351,6 +351,36 @@ fn translated_place_ranking_and_localized_admin_fields() {
     assert_eq!(de["features"][0]["properties"]["state"], "Attika");
     let local: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "")).unwrap();
     assert_eq!(local["features"][0]["properties"]["state"], "Αποκεντρωμένη Διοίκηση Αττικής");
+    // Outlier admin translation on a single border object must not poison the shared adm tuple
+    let mut de_b = Builder::new("de", text::country_langs("de"));
+    for i in 0..5 {
+        de_b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::Street,
+            key: "highway".into(),
+            value: "residential".into(),
+            names: vec![format!("Testweg {i}")],
+            postcode: "85737".into(),
+            city: "Ismaning".into(),
+            state: "Bayern".into(),
+            cc: "de".into(),
+            lon: 11.67 + i as f64 * 0.001,
+            lat: 48.22,
+            importance: 0.2,
+            adm_langs: vec![
+                (0, 1, if i == 0 { "Unterföhring".into() } else { "Ismaning".into() }),
+                (3, 0, "Bavaria".into()),
+            ],
+            ..Default::default()
+        });
+    }
+    let de_path = dir.join("de-consensus.idx");
+    de_b.finish(&de_path, "test").unwrap();
+    let w_de = World::open(&de_path).unwrap();
+    let hits = w_de.search(&Query { q: "Testweg 1 Ismaning".into(), lon: None, lat: None, limit: 1, bbox: None, typos: true, zoom: None });
+    let j_de: serde_json::Value = serde_json::from_str(&w_de.photon_json(&hits, "de")).unwrap();
+    let j_en: serde_json::Value = serde_json::from_str(&w_de.photon_json(&hits, "en")).unwrap();
+    assert_eq!(j_de["features"][0]["properties"]["city"], "Ismaning");
+    assert_eq!(j_en["features"][0]["properties"]["state"], "Bavaria");
 }
 
 #[test]
@@ -386,4 +416,130 @@ fn register_build_is_byte_reproducible() {
         std::fs::read(&path).unwrap()
     };
     assert_eq!(build_once("a"), build_once("b"));
+}
+
+#[test]
+fn house_preserves_postcode_when_street_spans_postcodes() {
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-house-pc", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("ch", text::country_langs("ch"));
+    // Street segment arrives with a minority/PO-box postcode (8021), while most houses have 8001 and one has 8021.
+    b.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Street,
+        key: "highway".into(),
+        value: "pedestrian".into(),
+        names: vec!["Bahnhofstrasse".into()],
+        postcode: "8021".into(),
+        city: "Zürich".into(),
+        district: "Altstadt".into(),
+        state: "Zürich".into(),
+        cc: "ch".into(),
+        lon: 8.539,
+        lat: 47.372,
+        importance: 0.25,
+        osm_type: b'W',
+        osm_id: 1,
+        ..Default::default()
+    });
+    for (hn, pc, lon) in [("17", "8001", 8.5387), ("19", "8001", 8.5388), ("99", "8021", 8.5391)] {
+        b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::House,
+            street: "Bahnhofstrasse".into(),
+            housenumber: hn.into(),
+            postcode: pc.into(),
+            city: "Zürich".into(),
+            district: "Altstadt".into(),
+            state: "Zürich".into(),
+            cc: "ch".into(),
+            lon,
+            lat: 47.372,
+            ..Default::default()
+        });
+    }
+    b.finish(&dir.join("ch.idx"), "test").unwrap();
+    let w = World::open(&dir).unwrap();
+    let top_pc = |q: &str| -> (String, String) {
+        let p = Query { q: q.into(), lon: None, lat: None, limit: 3, bbox: None, typos: true, zoom: None };
+        let hits = w.search(&p);
+        let j: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "de")).unwrap();
+        let props = &j["features"][0]["properties"];
+        (props["housenumber"].as_str().unwrap_or("").into(), props["postcode"].as_str().unwrap_or("").into())
+    };
+    assert_eq!(top_pc("bahnhofstrasse 17 8001 zurich"), ("17".into(), "8001".into()));
+    assert_eq!(top_pc("bahnhofstrasse 99 8021 zurich"), ("99".into(), "8021".into()));
+    assert_eq!(top_pc("bahnhofstrasse 17 zurich"), ("17".into(), "8001".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_shard_typo_lookup_without_map_position() {
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-multishard-typo", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ch = Builder::new("ch", text::country_langs("ch"));
+    ch.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Place,
+        key: "place".into(),
+        value: "city".into(),
+        names: vec!["Lausanne".into()],
+        state: "Vaud".into(),
+        cc: "ch".into(),
+        lon: 6.6327,
+        lat: 46.5218,
+        importance: 0.7,
+        osm_type: b'R',
+        osm_id: 1685018,
+        atype: "city".into(),
+        ..Default::default()
+    });
+    ch.finish(&dir.join("ch.idx"), "test").unwrap();
+    let mut li = Builder::new("li", text::country_langs("li"));
+    li.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Place,
+        key: "place".into(),
+        value: "town".into(),
+        names: vec!["Vaduz".into()],
+        cc: "li".into(),
+        lon: 9.5209,
+        lat: 47.1410,
+        importance: 0.6,
+        osm_type: b'R',
+        osm_id: 1155956,
+        atype: "city".into(),
+        ..Default::default()
+    });
+    li.finish(&dir.join("li.idx"), "test").unwrap();
+
+    let w = World::open(&dir).unwrap();
+    // Exact query still routes only to the matching shard
+    let (hits_exact, asked_exact) = w.search_traced(&Query {
+        q: "lausanne".into(),
+        lon: None,
+        lat: None,
+        limit: 1,
+        bbox: None,
+        typos: true,
+        zoom: None,
+    });
+    assert_eq!(hits_exact.len(), 1);
+    assert_eq!(asked_exact.len(), 1);
+    assert_eq!(w.shards[asked_exact[0]].meta.cc, "ch");
+
+    // Typo query without map position (no bbox and with bbox) still finds Lausanne
+    for bbox in [None, Some([6.02, 45.77, 10.44, 47.83])] {
+        let hits = w.search(&Query {
+            q: "lausanme".into(),
+            lon: None,
+            lat: None,
+            limit: 1,
+            bbox,
+            typos: true,
+            zoom: None,
+        });
+        assert!(!hits.is_empty(), "expected typo hit for bbox={bbox:?}");
+        let j: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "fr")).unwrap();
+        assert_eq!(j["features"][0]["properties"]["name"], "Lausanne");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

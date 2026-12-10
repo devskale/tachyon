@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.6 (2026-12-10)
+
+English/translated place-name ranking fix, localized administrative fields (`city`, `district`, `county`, `state`, `locality`), and byte-reproducible PBF and Austrian address-register builds. Thanks to @weiserhase (Jan Keller, #8, #9, PR #11, PR #12) and @kamenxrider (#10).
+
+### Search and multilingual output
+- **Translated place-name ranking (#10):** Score exact translated place names (`name:en`, `name:de`, `name:fr`, `name:it`, such as `Rome`, `Athens`, `Venice`, `Naples`, `Warsaw`, `Brussels`, `Cologne`, `Vienna`, `Munich`, `Milan`, `Florence`, `Prague`) on par with primary local names instead of docking them behind small US/foreign namesakes. Works immediately on existing `v3` shards without rebuilding.
+- **Localized administrative fields (#10):** Added optional backwards-compatible `Sec::AdmLangNames` section (section 32) to `v3` shards storing translated `city`, `district`, `county`, `state`, and `locality` names (`en`, `de`, `fr`, `it`) from both GraphHopper dumps and OSM PBF boundaries, indexed for cross-language search and returned when `?lang=` is requested (e.g. `Athens&lang=en` returns `state: "Attica"` and `county: "Regional Unit of Central Athens"`, while omitting `lang` preserves the local script). Older `v3` shards without section 32 continue to open seamlessly.
+
+### Reproducible builds and hardening
+- **Deterministic PBF builds (#8, PR #12 by @weiserhase):** Sort boundary relations by relation ID and hand parsed PBF place batches to the builder in block order so builds are byte-identical across runs and `--threads` counts.
+- **Bounded sliding-window backpressure on PBF builds:** Gate worker block claims behind a `Condvar` sliding window (`max(threads * 2, 64)` blocks) with error/drop wakeups so out-of-order waiting batches stay memory-capped on large extracts without risking a channel deadlock.
+- **Deterministic `--register-at` builds (#9, PR #11 by @weiserhase):** Sort register `most` and `above` street maps by street ID before numbering place tuples, plus a roundtrip regression test in `tests/roundtrip.rs` verifying byte-identical register builds.
+
+### Before vs after (`v0.1.5` vs `v0.1.6`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, load generator on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.5` | `v0.1.6` | Delta |
+| --- | ---: | ---: | ---: |
+| **European cities in English** (220-shard planet) | Local US namesakes outranked `Rome`, `Athens`, `Venice`, `Naples`, etc. | **12 / 12 Top-1** (`Rome`, `Athens`, `Venice`, `Naples`, `Warsaw`, `Brussels`, `Cologne`, `Vienna`, `Munich`, `Milan`, `Florence`, `Prague`) | **Fixed (#10)** |
+| **GR sealed accuracy** (4,575 queries) | 4,281 Top-1 (93.57 %), MRR 0.9524 | **4,296** Top-1 (**93.90 %**), MRR **0.9550** | **+15 Top-1 / +11 Top-3** (`latin letters` 332 -> 348/400, significant) |
+| **JP sealed accuracy** (5,291 queries) | 4,904 Top-1 (92.69 %), MRR 0.9415 | **4,907** Top-1 (**92.74 %**), MRR **0.9418** | **+3 Top-1** (0 regressions) |
+| **AT / DE sealed accuracy** (10,426 queries) | 4,871 / 4,836 Top-1 | 4,871 / 4,836 Top-1 | 0 regressions |
+| **DE throughput** (`de.idx`, 8 workers) | 13,681 req/s (p50 0.21 ms / p95 2.20 ms) | 13,723 req/s (p50 0.21 ms / p95 2.20 ms) | +0.31 % (unchanged) |
+| **AT throughput** (`at.idx`, 8 workers) | 28,658 req/s (p50 0.12 ms / p95 1.14 ms) | 28,599 req/s (p50 0.12 ms / p95 1.14 ms) | -0.21 % (unchanged) |
+| **World throughput** (220 shards, DE load) | 8,340 req/s (p50 0.42 ms / p95 3.36 ms) | 8,323 req/s (p50 0.42 ms / p95 3.36 ms) | -0.20 % (unchanged) |
+
 ## 0.1.5 (2026-12-09)
 
 - **macOS build fix:** Gate Linux-only `memmap2::Advice::PopulateRead` behind `#[cfg(target_os = "linux")]` in `Shard::warm` so `aarch64-apple-darwin` (Apple Silicon) builds cleanly alongside `linux-x86_64-musl` and `linux-aarch64-musl` with prebuilt tarballs + `SHA256SUMS` attached to GitHub Releases.

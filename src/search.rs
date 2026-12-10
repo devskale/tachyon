@@ -1193,7 +1193,33 @@ fn run(
         if alt_mask != 0 {
             cov = cov.max(0.8 * alt_mask.count_ones() as f32 / name_mask.count_ones() as f32);
         }
-        let full_exact = unmatched == 0 && exact & all_words == all_words;
+        let mut full_exact = unmatched == 0 && exact & all_words == all_words;
+        // When a place (`kind == 0`) matches its English or translated display name completely
+        // ("Rome" -> Roma, "Athens" -> Αθήνα, "Venice" -> Venezia, "Cologne" -> Köln, "Vienna" -> Wien),
+        // score it on par with an exact local-name match so major cities do not lose to small namesakes.
+        if e.kind == 0 && alt_mask != 0 && unmatched == 0 && !full_exact {
+            let matches_full = |sid: u32, buf: &mut String| -> bool {
+                if sid == NONE {
+                    return false;
+                }
+                let aw = text::words(s.strs().get(sid, buf), s.meta.langs);
+                !aw.is_empty() && aw.len() <= nt && aw.iter().all(|w| words.iter().any(|qw| qw == w))
+            };
+            let mut alt_buf = String::new();
+            if matches_full(e.name_en, &mut alt_buf)
+                || s.lang_name(id, "de").is_some_and(|sid| matches_full(sid, &mut alt_buf))
+                || s.lang_name(id, "fr").is_some_and(|sid| matches_full(sid, &mut alt_buf))
+                || s.lang_name(id, "it").is_some_and(|sid| matches_full(sid, &mut alt_buf))
+            {
+                for i in 0..nt {
+                    if i < 32 && alt_mask & (1 << i) != 0 {
+                        best[i] = best[i].max(1.0);
+                    }
+                }
+                cov = 1.0;
+                full_exact = true;
+            }
+        }
         let text_avg = best[..nt].iter().sum::<f32>() / nt as f32;
         // (a missing pair of characters costs less than a missing word)
         let missing_cost: f32 = (0..nt).filter(|&i| best[i] <= 0.0).map(|i| if is_pair[i] { 0.5 } else { 2.0 }).sum();

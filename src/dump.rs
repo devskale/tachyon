@@ -88,6 +88,9 @@ const SUBURB: u8 = 5;
 const DISTRICT: u8 = 6;
 const NEIGHBOURHOOD: u8 = 7;
 const QUARTER: u8 = 8;
+// Translated address slots: `16 + base * 4 + lang_code` where lang_code is 0=en, 1=de, 2=fr, 3=it
+// and base is 0=city, 1=suburb, 2=district, 3=county, 4=state, 5=neighbourhood, 6=quarter.
+const ADDR_LANG_BASE: u8 = 16;
 fn addr_slot(k: &str) -> u8 {
     match k {
         "street" => STREET,
@@ -98,7 +101,27 @@ fn addr_slot(k: &str) -> u8 {
         "district" => DISTRICT,
         "neighbourhood" => NEIGHBOURHOOD,
         "quarter" => QUARTER,
-        _ => 0,
+        _ => {
+            let Some((head, lang)) = k.split_once(':') else { return 0 };
+            let lc: u8 = match lang {
+                "en" => 0,
+                "de" => 1,
+                "fr" => 2,
+                "it" => 3,
+                _ => return 0,
+            };
+            let base: u8 = match head {
+                "city" => 0,
+                "suburb" => 1,
+                "district" => 2,
+                "county" => 3,
+                "state" => 4,
+                "neighbourhood" => 5,
+                "quarter" => 6,
+                _ => return 0,
+            };
+            ADDR_LANG_BASE + base * 4 + lc
+        }
     }
 }
 
@@ -409,6 +432,35 @@ fn place(mut p: RawPlace) -> Option<Place> {
     if district.is_empty() {
         district = p.address.take(DISTRICT);
     }
+    let mut adm_langs: Vec<(u8, u8, String)> = Vec::new();
+    for lc in 0..4u8 {
+        let city_l = p.address.take(ADDR_LANG_BASE + lc);
+        if !city_l.is_empty() && !(kind == Kind::Place && city.is_empty()) {
+            adm_langs.push((0, lc, city_l));
+        }
+        let mut dist_l = p.address.take(ADDR_LANG_BASE + 4 + lc);
+        if dist_l.is_empty() {
+            dist_l = p.address.take(ADDR_LANG_BASE + 8 + lc);
+        }
+        if !dist_l.is_empty() {
+            adm_langs.push((1, lc, dist_l));
+        }
+        let county_l = p.address.take(ADDR_LANG_BASE + 12 + lc);
+        if !county_l.is_empty() {
+            adm_langs.push((2, lc, county_l));
+        }
+        let state_l = p.address.take(ADDR_LANG_BASE + 16 + lc);
+        if !state_l.is_empty() {
+            adm_langs.push((3, lc, state_l));
+        }
+        let mut loc_l = p.address.take(ADDR_LANG_BASE + 20 + lc);
+        if loc_l.is_empty() {
+            loc_l = p.address.take(ADDR_LANG_BASE + 24 + lc);
+        }
+        if !loc_l.is_empty() {
+            adm_langs.push((4, lc, loc_l));
+        }
+    }
     let lines: Vec<Vec<(i32, i32)>> = if kind == Kind::Street {
         p.geometry
             .map(|g| {
@@ -463,6 +515,7 @@ fn place(mut p: RawPlace) -> Option<Place> {
         osm_id: p.object_id.unwrap_or(0),
         atype,
         lang_names,
+        adm_langs,
         lines,
     })
 }

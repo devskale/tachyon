@@ -291,3 +291,99 @@ fn english_abbreviated_street_directionals() {
         .collect();
     assert!(nums.contains(&"120") && nums.contains(&"12-16"), "expected both houses on street, got {nums:?}");
 }
+
+#[test]
+fn translated_place_ranking_and_localized_admin_fields() {
+    let dump = r#"{"type":"NominatimDumpFile","content":{"version":"0.1.0","generator":"test","data_timestamp":"2026-01-01T00:00:00+00:00","features":{"sorted_by_country":true}}}
+{"type":"CountryInfo","content":[{"country_code":"gr","name":{"name":"Ελλάς","name:en":"Greece"}},{"country_code":"it","name":{"name":"Italia","name:en":"Italy"}},{"country_code":"us","name":{"name":"United States","name:en":"United States"}}]}
+{"type":"Place","content":[{"object_type":"N","object_id":1,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.85,"name":{"name":"Αθήνα","name:en":"Athens","name:de":"Athen"},"address":{"state":"Αποκεντρωμένη Διοίκηση Αττικής","state:en":"Attica","state:de":"Attika"},"country_code":"gr","centroid":[23.7275,37.9838]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":2,"osm_key":"highway","osm_value":"pedestrian","address_type":"street","importance":0.2,"name":{"name":"Ερμού","name:en":"Ermou"},"address":{"city":"Αθήνα","city:en":"Athens","state":"Αποκεντρωμένη Διοίκηση Αττικής","state:en":"Attica"},"country_code":"gr","centroid":[23.7300,37.9765]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":3,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.85,"name":{"name":"Roma","name:en":"Rome","name:de":"Rom"},"address":{"state":"Lazio","state:en":"Lazio","state:de":"Latium"},"country_code":"it","centroid":[12.4964,41.9028]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":4,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.50,"name":{"name":"Rome"},"address":{"state":"Georgia"},"country_code":"us","centroid":[-85.1647,34.2570]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":5,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.50,"name":{"name":"Athens"},"address":{"state":"Georgia"},"country_code":"us","centroid":[-83.3576,33.9519]}]}
+"#;
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-i10", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut countries = std::collections::BTreeMap::new();
+    let mut builders: Vec<Builder> = Vec::new();
+    dump::read(dump.as_bytes(), 2, |ev| match ev {
+        dump::Event::Header(_) => {}
+        dump::Event::Countries(c) => countries.extend(c),
+        dump::Event::Place(p) => {
+            if builders.last().is_none_or(|b| b.cc != p.cc) {
+                let mut b = Builder::new(&p.cc, text::country_langs(&p.cc));
+                b.countries.insert(p.cc.clone(), countries[&p.cc].clone());
+                builders.push(b);
+            }
+            builders.last_mut().unwrap().add(&p);
+        }
+    })
+    .unwrap();
+    for b in builders {
+        let file = dir.join(format!("{}.idx", b.cc));
+        b.finish(&file, "test").unwrap();
+    }
+    let w = World::open(&dir).unwrap();
+    // Issue #10 part 1: major European cities beat smaller US namesakes when queried by English/German name
+    let top_en = |q: &str| {
+        let p = Query { q: q.into(), lon: None, lat: None, limit: 5, bbox: None, typos: true, zoom: None };
+        let hits = w.search(&p);
+        assert_eq!(w.photon_json(&hits, "en"), w.photon_json_tree(&hits, "en"));
+        assert_eq!(w.photon_json(&hits, "de"), w.photon_json_tree(&hits, "de"));
+        let j: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "en")).unwrap();
+        j["features"][0]["properties"].clone()
+    };
+    let rome = top_en("Rome");
+    assert_eq!(rome["countrycode"], "IT");
+    assert_eq!(rome["name"], "Rome");
+    let athens = top_en("Athens");
+    assert_eq!(athens["countrycode"], "GR");
+    assert_eq!(athens["name"], "Athens");
+    // Issue #10 part 2: state and city are localized when lang=en or lang=de is requested
+    assert_eq!(athens["state"], "Attica");
+    let ermou = top_en("Ermou Athens");
+    assert_eq!(ermou["city"], "Athens");
+    assert_eq!(ermou["state"], "Attica");
+    let p = Query { q: "Athen".into(), lon: None, lat: None, limit: 3, bbox: None, typos: true, zoom: None };
+    let hits = w.search(&p);
+    let de: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "de")).unwrap();
+    assert_eq!(de["features"][0]["properties"]["name"], "Athen");
+    assert_eq!(de["features"][0]["properties"]["state"], "Attika");
+    let local: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "")).unwrap();
+    assert_eq!(local["features"][0]["properties"]["state"], "Αποκεντρωμένη Διοίκηση Αττικής");
+}
+
+#[test]
+fn register_build_is_byte_reproducible() {
+    let build_once = |tag: &str| -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("tachyon-test-{}-repro-{tag}.idx", std::process::id()));
+        let mut b = Builder::new("at", text::country_langs("at"));
+        for k in 0..8u32 {
+            b.add_register_street(tachyon::build::RegisterStreet {
+                names: vec![format!("Testgasse {k}")],
+                postcode: format!("101{k}"),
+                city: "Wien".into(),
+                district: String::new(),
+                cc: "at".into(),
+                numbers: vec![("1".into(), 16.37 + k as f64 * 0.001, 48.21)],
+            });
+            b.add(&tachyon::build::Place {
+                kind: tachyon::build::Kind::House,
+                street: format!("Testgasse {k}"),
+                housenumber: "1".into(),
+                postcode: format!("101{k}"),
+                city: "Wien".into(),
+                district: format!("Bezirk {k}"),
+                county: "Wien".into(),
+                state: "Wien".into(),
+                cc: "at".into(),
+                lon: 16.37 + k as f64 * 0.001,
+                lat: 48.21,
+                ..Default::default()
+            });
+        }
+        b.finish(&path, "2026-01-01").unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    assert_eq!(build_once("a"), build_once("b"));
+}

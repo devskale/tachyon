@@ -72,6 +72,7 @@ All numbers are little-endian. Every section starts on an 8-byte boundary. `Shar
 | Coverage | which one-degree cells of the world the shard has anything in | a bitmap of 8,100 bytes |
 | Street lines | simplified polylines of streets for reverse geocoding, indexed by `(ent_id << 32 | off)` | sorted 8-byte offsets + delta varints |
 | Translated names | `name:de`, `name:fr`, `name:it` when different from `name` | sorted 8-byte `(ent_id, lang, str_id)` |
+| Adm lang names | translated `city`/`district`/`county`/`state`/`locality` (`en`, `de`, `fr`, `it`) | sorted 8-byte `(adm_id, field, lang, str_id)` |
 | Word bloom | compact 2-hash Bloom filter of dictionary words and 3-char prefixes (~1.25 bytes/word) for positionless routing | bit array |
 
 ### An entry

@@ -51,6 +51,8 @@ pub struct Place {
     pub atype: String,
     /// translated display names: (lang code: 1=de, 2=fr, 3=it, name)
     pub lang_names: Vec<(u8, String)>,
+    /// translated admin names: (field: 0=city, 1=district, 2=county, 3=state, 4=locality, lang: 0=en,1=de,2=fr,3=it, text)
+    pub adm_langs: Vec<(u8, u8, String)>,
     /// simplified street polylines in 1e-5 degree units (for reverse geocoding)
     pub lines: Vec<Vec<(i32, i32)>>,
 }
@@ -159,6 +161,7 @@ pub struct Builder {
     class_at: HashMap<(u32, u32), u32>,
     adms: Vec<[u32; 6]>,
     adm_at: HashMap<[u32; 6], u32>,
+    adm_langs: BTreeMap<(u32, u8, u8), u32>,
     drafts: Vec<Draft>,
     houses: Vec<House>,
     street_at: HashMap<(u32, u32, u32), u32>,
@@ -198,6 +201,7 @@ impl Builder {
             class_at: HashMap::new(),
             adms: Vec::new(),
             adm_at: HashMap::new(),
+            adm_langs: BTreeMap::new(),
             drafts: Vec::new(),
             houses: Vec::new(),
             street_at: HashMap::new(),
@@ -287,6 +291,24 @@ impl Builder {
     pub fn add(&mut self, p: &Place) {
         let (x, y) = (e7(p.lon), e7(p.lat));
         let adm = self.adm(&p.city, &p.district, &p.county, &p.state, &p.cc, &p.locality);
+        if !p.adm_langs.is_empty() {
+            let cur = self.adms[adm as usize];
+            for (field, lc, val) in &p.adm_langs {
+                let v = val.trim();
+                let slot = match *field {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    4 => 5,
+                    _ => continue,
+                };
+                if !v.is_empty() && cur[slot] != 0 && self.strs.get(cur[slot]) != v {
+                    let s_id = self.strs.id(v);
+                    self.adm_langs.entry((adm, *field, *lc)).or_insert(s_id);
+                }
+            }
+        }
         let postcode = self.strs.id(&p.postcode);
         if !p.housenumber.is_empty() && !p.street.is_empty() && p.housenumber.len() <= 24 {
             self.stats.houses_seen += 1;
@@ -724,9 +746,20 @@ impl Builder {
         }
         tok_at.push(tok.len() as u32);
         let mut adm_words: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(self.adms.len());
-        for a in &self.adms {
+        for (adm_i, a) in self.adms.iter().enumerate() {
             let mut near = Vec::new();
-            for f in [a[0], a[1], a[5]] {
+            let mut near_strs = vec![a[0], a[1], a[5]];
+            let mut far_strs = vec![a[2], a[3]];
+            for (&(_, field, _), &s_id) in self.adm_langs.range((adm_i as u32, 0, 0)..=(adm_i as u32, 4, 3)) {
+                if matches!(field, 0 | 1 | 4) {
+                    if !near_strs.contains(&s_id) {
+                        near_strs.push(s_id);
+                    }
+                } else if !far_strs.contains(&s_id) {
+                    far_strs.push(s_id);
+                }
+            }
+            for f in near_strs {
                 for w in text::words(strs.get(f), langs) {
                     for w in std::iter::once(text::translit(&w)).flatten().chain(std::iter::once(w.clone())) {
                         let t = words.id(&w);
@@ -737,7 +770,7 @@ impl Builder {
                 }
             }
             let mut far = Vec::new();
-            let mut texts: Vec<String> = vec![strs.get(a[2]).to_string(), strs.get(a[3]).to_string()];
+            let mut texts: Vec<String> = far_strs.into_iter().map(|f| strs.get(f).to_string()).collect();
             if let Some(c) = self.countries.get(strs.get(a[4])) {
                 texts.extend(c.values().cloned());
             }
@@ -827,6 +860,9 @@ impl Builder {
         }
         for a in &self.adms {
             a.iter().for_each(|&s| used[s as usize] = true);
+        }
+        for &s in self.adm_langs.values() {
+            used[s as usize] = true;
         }
         for (k, v) in classes {
             used[*k as usize] = true;
@@ -1268,6 +1304,19 @@ impl Builder {
         lnames.sort_unstable();
         lnames.dedup();
         w.section_u64(Sec::LangNames, &lnames)?;
+
+        // translated administrative names (en, de, fr, it) per adm tuple when different from local name
+        let mut adm_lnames: Vec<u64> = Vec::with_capacity(self.adm_langs.len());
+        for (&(adm, field, lc), &s) in &self.adm_langs {
+            let ls = sid[s as usize];
+            if ls != NONE && ls < (1 << 28) && (adm as u64) < (1 << 28) && field < 5 && lc < 4 {
+                let tag = ((adm as u64) << 8) | ((field as u64) << 4) | (lc as u64);
+                adm_lnames.push((tag << 28) | ls as u64);
+            }
+        }
+        adm_lnames.sort_unstable();
+        adm_lnames.dedup();
+        w.section_u64(Sec::AdmLangNames, &adm_lnames)?;
 
         // compact per-shard word Bloom filter (~1.25 bytes/word) for World::guess() routing without faulting in
         // irrelevant shards' dictionaries under tight RAM caps

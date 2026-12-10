@@ -683,11 +683,11 @@ impl World {
             put(&mut props, "postcode", e.postcode);
             if e.adm != NONE {
                 let a = s.adm(e.adm);
-                put(&mut props, "city", a.city);
-                put(&mut props, "district", a.district);
-                put(&mut props, "locality", a.locality);
-                put(&mut props, "county", a.county);
-                put(&mut props, "state", a.state);
+                put(&mut props, "city", s.adm_lang(e.adm, 0, lang).unwrap_or(a.city));
+                put(&mut props, "district", s.adm_lang(e.adm, 1, lang).unwrap_or(a.district));
+                put(&mut props, "locality", s.adm_lang(e.adm, 4, lang).unwrap_or(a.locality));
+                put(&mut props, "county", s.adm_lang(e.adm, 2, lang).unwrap_or(a.county));
+                put(&mut props, "state", s.adm_lang(e.adm, 3, lang).unwrap_or(a.state));
                 if let Some(cc) = s.str(a.cc) {
                     let names = s.meta.countries.get(&cc);
                     if let Some(c) = names.and_then(|n| n.get(lang).or(n.get("name"))).filter(|c| !c.is_empty()) {
@@ -796,11 +796,11 @@ impl World {
             put("postcode", s.str(e.postcode));
             if e.adm != NONE {
                 let a = s.adm(e.adm);
-                put("city", s.str(a.city));
-                put("district", s.str(a.district));
-                put("locality", s.str(a.locality));
-                put("county", s.str(a.county));
-                put("state", s.str(a.state));
+                put("city", s.str(s.adm_lang(e.adm, 0, lang).unwrap_or(a.city)));
+                put("district", s.str(s.adm_lang(e.adm, 1, lang).unwrap_or(a.district)));
+                put("locality", s.str(s.adm_lang(e.adm, 4, lang).unwrap_or(a.locality)));
+                put("county", s.str(s.adm_lang(e.adm, 2, lang).unwrap_or(a.county)));
+                put("state", s.str(s.adm_lang(e.adm, 3, lang).unwrap_or(a.state)));
                 if let Some(cc) = s.str(a.cc) {
                     let names = s.meta.countries.get(&cc);
                     put("country", names.and_then(|n| n.get(lang).or(n.get("name"))).cloned());

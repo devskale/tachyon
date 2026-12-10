@@ -19,7 +19,8 @@ use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::channel;
+use std::sync::{Condvar, Mutex};
 
 /* ------------------------------------------------------------------------------------- protocol buffers */
 
@@ -349,6 +350,45 @@ impl<'a> Block<'a> {
     }
 }
 
+/// Sliding-window gate that caps how far worker threads may run ahead of the ordered consumer.
+struct Window {
+    /// (next_expected_seq, closed)
+    state: Mutex<(usize, bool)>,
+    cv: Condvar,
+    limit: usize,
+}
+impl Window {
+    fn new(limit: usize) -> Window {
+        Window { state: Mutex::new((0, false)), cv: Condvar::new(), limit: limit.max(1) }
+    }
+    /// Waits until `seq` falls inside `[consumed, consumed + limit)`. Returns `false` if closed.
+    fn wait(&self, seq: usize) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !st.1 && seq >= st.0.saturating_add(self.limit) {
+            st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        !st.1
+    }
+    fn advance(&self, next: usize) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if next > st.0 {
+            st.0 = next;
+            self.cv.notify_all();
+        }
+    }
+    fn close(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.1 = true;
+        self.cv.notify_all();
+    }
+}
+struct CloseOnDrop<'a>(&'a Window);
+impl Drop for CloseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Runs `work` over blobs on several threads; every thread has its own state from `init`, all returned. `work`
 /// gets the blob's number in `blobs`: which thread reads which blob depends on timing.
 fn each_block<L: Send>(
@@ -358,22 +398,47 @@ fn each_block<L: Send>(
     init: impl Fn() -> L + Sync,
     work: impl Fn(usize, &Block, &mut L) + Sync,
 ) -> io::Result<Vec<L>> {
+    each_block_gated(path, blobs, threads, None, init, work)
+}
+
+fn each_block_gated<L: Send>(
+    path: &Path,
+    blobs: &[Blob],
+    threads: usize,
+    gate: Option<(&Window, usize)>,
+    init: impl Fn() -> L + Sync,
+    work: impl Fn(usize, &Block, &mut L) + Sync,
+) -> io::Result<Vec<L>> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|sc| {
         let handles: Vec<_> = (0..threads.max(1))
             .map(|_| {
                 sc.spawn(|| -> io::Result<L> {
-                    let f = File::open(path)?;
-                    let (mut raw, mut data) = (Vec::new(), Vec::new());
-                    let mut local = init();
-                    loop {
-                        let i = next.fetch_add(1, Relaxed);
-                        if i >= blobs.len() {
-                            return Ok(local);
+                    let run = || -> io::Result<L> {
+                        let f = File::open(path)?;
+                        let (mut raw, mut data) = (Vec::new(), Vec::new());
+                        let mut local = init();
+                        loop {
+                            let i = next.fetch_add(1, Relaxed);
+                            if i >= blobs.len() {
+                                return Ok(local);
+                            }
+                            if let Some((win, base)) = gate {
+                                if !win.wait(base + i) {
+                                    return Ok(local);
+                                }
+                            }
+                            inflate(&f, blobs[i], &mut raw, &mut data)?;
+                            work(i, &block(&data), &mut local);
                         }
-                        inflate(&f, blobs[i], &mut raw, &mut data)?;
-                        work(i, &block(&data), &mut local);
+                    };
+                    let res = run();
+                    if res.is_err() {
+                        if let Some((win, _)) = gate {
+                            win.close();
+                        }
                     }
+                    res
                 })
             })
             .collect();
@@ -451,9 +516,13 @@ const GRID: i32 = 1_000_000;
 #[derive(Default)]
 struct Found<'a> {
     state: &'a str,
+    state_en: &'a str,
     county: &'a str,
+    county_en: &'a str,
     city: &'a str,
+    city_en: &'a str,
     district: &'a str,
+    district_en: &'a str,
     postcode: &'a str,
 }
 impl Areas {
@@ -471,7 +540,7 @@ impl Areas {
         Areas { areas, grid }
     }
     fn locate(&self, x: i32, y: i32) -> Found<'_> {
-        let mut by_level: [&str; 11] = [""; 11];
+        let mut by_level: [(&str, &str); 11] = [("", ""); 11];
         let mut f = Found::default();
         for &i in self.grid.get(&(x.div_euclid(GRID), y.div_euclid(GRID))).map(|v| v.as_slice()).unwrap_or(&[]) {
             let a = &self.areas[i as usize];
@@ -479,18 +548,18 @@ impl Areas {
                 if a.level == 255 {
                     f.postcode = &a.name;
                 } else if (a.level as usize) < by_level.len() {
-                    by_level[a.level as usize] = &a.name;
+                    by_level[a.level as usize] = (&a.name, &a.name_en);
                 }
             }
         }
-        f.state = by_level[4];
+        (f.state, f.state_en) = by_level[4];
         // the town: the municipality, else the next larger area that is one (Wien and Berlin are states)
-        f.city = [8, 7, 6, 4].iter().map(|&l| by_level[l]).find(|n| !n.is_empty()).unwrap_or("");
-        f.county = if f.city == by_level[6] { "" } else { by_level[6] };
-        if f.city == f.state && by_level[5].is_empty() {
-            f.state = "";
+        (f.city, f.city_en) = [8, 7, 6, 4].iter().map(|&l| by_level[l]).find(|(n, _)| !n.is_empty()).unwrap_or(("", ""));
+        (f.county, f.county_en) = if f.city == by_level[6].0 { ("", "") } else { by_level[6] };
+        if f.city == f.state && by_level[5].0.is_empty() {
+            (f.state, f.state_en) = ("", "");
         }
-        f.district = [9, 10].iter().map(|&l| by_level[l]).find(|n| !n.is_empty()).unwrap_or("");
+        (f.district, f.district_en) = [9, 10].iter().map(|&l| by_level[l]).find(|(n, _)| !n.is_empty()).unwrap_or(("", ""));
         f
     }
 }
@@ -674,6 +743,19 @@ fn to_place(
             lang_names.push((code, v.to_string()));
         }
     }
+    let mut adm_langs = Vec::new();
+    if !city.is_empty() && city == f.city && !f.city_en.is_empty() && f.city_en != f.city {
+        adm_langs.push((0, 0, f.city_en.to_string()));
+    }
+    if !f.district_en.is_empty() && f.district_en != f.district {
+        adm_langs.push((1, 0, f.district_en.to_string()));
+    }
+    if !f.county_en.is_empty() && f.county_en != f.county {
+        adm_langs.push((2, 0, f.county_en.to_string()));
+    }
+    if !f.state_en.is_empty() && f.state_en != f.state {
+        adm_langs.push((3, 0, f.state_en.to_string()));
+    }
     Some(Place {
         kind,
         key: key.to_string(),
@@ -697,6 +779,7 @@ fn to_place(
         osm_id: id,
         atype: atype.to_string(),
         lang_names,
+        adm_langs,
         lines: Vec::new(),
     })
 }
@@ -857,21 +940,26 @@ pub fn read(
 
     // 4. every named object and every address
     // (every block sends one batch, numbered: node blocks 0.., way blocks w0.., the states and counties r0; the
-    // builder depends on the order places come in, so they are handed on in that order, not as threads finish)
-    let (tx, rx) = sync_channel::<(usize, Vec<Place>)>(64);
+    // builder depends on the order places come in, so they are handed on in that order, not as threads finish.
+    // A sliding window bounds how far workers may run ahead of the consumer so `waiting` stays memory-capped
+    // without risking a channel deadlock when an early block is slow.)
+    let window = Window::new((threads.max(1) * 2).max(64));
+    let (tx, rx) = channel::<(usize, Vec<Place>)>();
     let mut places = 0u64;
     std::thread::scope(|sc| -> io::Result<()> {
         let areas = &areas;
         let point = &point;
         let blobs = &blobs;
+        let window_ref = &window;
         let worker = sc.spawn(move || -> io::Result<()> {
             let send = |seq: usize, out: Vec<Place>| {
                 let _ = tx.send((seq, out));
             };
-            each_block(
+            each_block_gated(
                 path,
                 &blobs[..w0],
                 threads,
+                Some((window_ref, 0)),
                 || (),
                 |i, b, _| {
                     let mut out = Vec::new();
@@ -883,10 +971,11 @@ pub fn read(
                     send(i, out);
                 },
             )?;
-            each_block(
+            each_block_gated(
                 path,
                 &blobs[w0..r0],
                 threads,
+                Some((window_ref, w0)),
                 || (),
                 |i, b, _| {
                     let mut out = Vec::new();
@@ -921,6 +1010,10 @@ pub fn read(
             for a in areas.areas.iter().filter(|a| matches!(a.level, 4 | 6)) {
                 let (x, y) = (((a.bbox[0] as i64 + a.bbox[2] as i64) / 2) as i32, ((a.bbox[1] as i64 + a.bbox[3] as i64) / 2) as i32);
                 let f = areas.locate(x, y);
+                let mut adm_langs = Vec::new();
+                if a.level == 6 && !f.state_en.is_empty() && f.state_en != f.state {
+                    adm_langs.push((3, 0, f.state_en.to_string()));
+                }
                 out.push(Place {
                     kind: Kind::Place,
                     key: "boundary".into(),
@@ -934,20 +1027,27 @@ pub fn read(
                     bbox: Some([a.bbox[0] as f64 / 1e7, a.bbox[3] as f64 / 1e7, a.bbox[2] as f64 / 1e7, a.bbox[1] as f64 / 1e7]),
                     importance: if a.level == 4 { 0.5 } else { 0.35 } + if a.wikidata { 0.05 } else { 0.0 },
                     atype: if a.level == 4 { "state" } else { "county" }.into(),
+                    adm_langs,
                     ..Default::default()
                 });
             }
             send(r0, out);
             Ok(())
         });
+        let _close_on_drop = CloseOnDrop(&window);
         let mut waiting: HashMap<usize, Vec<Place>> = HashMap::new();
         let mut next = 0;
         for (seq, batch) in rx {
             waiting.insert(seq, batch);
+            let mut advanced = false;
             while let Some(batch) = waiting.remove(&next) {
                 next += 1;
+                advanced = true;
                 places += batch.len() as u64;
                 batch.into_iter().for_each(&mut each);
+            }
+            if advanced {
+                window.advance(next);
             }
         }
         worker.join().expect("the reading threads")

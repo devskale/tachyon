@@ -354,7 +354,7 @@ fn main() {
                     s.meta.data_date
                 );
                 if flag(&args, "--sections") {
-                    const NAMES: [&str; 32] = [
+                    const NAMES: [&str; 33] = [
                         "",
                         "meta",
                         "string blocks",
@@ -387,6 +387,7 @@ fn main() {
                         "street lines",
                         "lang names",
                         "word bloom",
+                        "adm lang names",
                     ];
                     for (id, len) in s.section_sizes() {
                         println!("    {:16} {:>10.2} MB", NAMES[id as usize], len as f64 / 1e6);

@@ -62,8 +62,9 @@ pub enum Sec {
     GeomData,
     LangNames,
     WordBloom,
+    AdmLangNames,
 }
-const N_SEC: usize = 32;
+const N_SEC: usize = 33;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Meta {
@@ -676,7 +677,7 @@ pub const LEVEL0: [Sec; 18] = [
     Sec::WordBloom,
 ];
 /// The rest: postings, entries, strings, house numbers, places, the grid, street lines, translated names (level 1).
-pub const LEVEL1: [Sec; 13] = [
+pub const LEVEL1: [Sec; 14] = [
     Sec::PostData,
     Sec::EntData,
     Sec::StrBlocks,
@@ -690,6 +691,7 @@ pub const LEVEL1: [Sec; 13] = [
     Sec::GeomOff,
     Sec::GeomData,
     Sec::LangNames,
+    Sec::AdmLangNames,
 ];
 
 fn cast<T>(b: &[u8]) -> &[T] {
@@ -710,12 +712,16 @@ impl Shard {
             (path.to_path_buf(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
         };
         let map = unsafe { Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))?;
-        if map.len() < HEADER as usize || (&map[..8] != MAGIC && &map[..8] != MAGIC_LEGACY) {
+        if map.len() < 16 || (&map[..8] != MAGIC && &map[..8] != MAGIC_LEGACY) {
             return Err(format!("{}: not a shard of this version", path.display()));
         }
         let n = u64::from_le_bytes(map[8..16].try_into().unwrap()) as usize;
+        let n_read = n.min(N_SEC);
+        if map.len() < 16 + n_read * 24 {
+            return Err(format!("{}: truncated section table", path.display()));
+        }
         let mut sec = [(0usize, 0usize); N_SEC];
-        for i in 0..n.min(N_SEC) {
+        for i in 0..n_read {
             let at = 16 + i * 24;
             let f = |k: usize| u64::from_le_bytes(map[at + k * 8..at + k * 8 + 8].try_into().unwrap()) as usize;
             let (id, off, len) = (f(0), f(1), f(2));
@@ -741,7 +747,7 @@ impl Shard {
                 return Err(format!("{}: section {:?} not aligned to 4 bytes", path.display(), s));
             }
         }
-        for s in [Sec::DictMask, Sec::DictPairs, Sec::EntBlocks, Sec::Phon, Sec::AdmWords, Sec::GeomOff, Sec::LangNames] {
+        for s in [Sec::DictMask, Sec::DictPairs, Sec::EntBlocks, Sec::Phon, Sec::AdmWords, Sec::GeomOff, Sec::LangNames, Sec::AdmLangNames] {
             let (off, len) = sec[s as usize];
             if off % 8 != 0 || len % 8 != 0 {
                 return Err(format!("{}: section {:?} not aligned to 8 bytes", path.display(), s));
@@ -1183,6 +1189,30 @@ impl Shard {
         let pos = v.partition_point(|&x| x < key);
         let &entry = v.get(pos)?;
         if (entry >> 28) == (id as u64) << 4 | code {
+            Some((entry & 0x0FFF_FFFF) as u32)
+        } else {
+            None
+        }
+    }
+    /// Translated administrative field string id for `adm` tuple, `field` (`0=city, 1=district, 2=county,
+    /// 3=state, 4=locality`) and `lang` (`en`, `de`, `fr`, `it`), if stored.
+    pub fn adm_lang(&self, adm: u32, field: u8, lang: &str) -> Option<u32> {
+        let code: u64 = match lang {
+            "en" => 0,
+            "de" => 1,
+            "fr" => 2,
+            "it" => 3,
+            _ => return None,
+        };
+        let v: &[u64] = cast(self.s(Sec::AdmLangNames));
+        if v.is_empty() {
+            return None;
+        }
+        let tag = ((adm as u64) << 8) | ((field as u64) << 4) | code;
+        let key = tag << 28;
+        let pos = v.partition_point(|&x| x < key);
+        let &entry = v.get(pos)?;
+        if (entry >> 28) == tag {
             Some((entry & 0x0FFF_FFFF) as u32)
         } else {
             None

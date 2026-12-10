@@ -747,3 +747,173 @@ fn numeric_postcode_prefix_autocomplete_across_shards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reverse_finds_long_street_along_its_whole_length() {
+    // issue #18 / PR #22: a street merged from many OSM ways kept only the first 16 line pieces in dump
+    // order, so /reverse missed the street everywhere its dropped pieces ran
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-rev-long-street", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("at", text::country_langs("at"));
+    let (lon0, lat0) = (16.41362f64, 48.17258f64);
+    for s in 0..80u32 {
+        let ax = lon0 - (s as f64) * 0.00040;
+        let (bx, by) = (ax + 0.00040, lat0 + 0.00002);
+        let pt = |x: f64, y: f64| ((x * 1e5).round() as i32, (y * 1e5).round() as i32);
+        b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::Street,
+            key: "highway".into(),
+            value: "residential".into(),
+            names: vec!["Langegasse".into()],
+            postcode: "1110".into(),
+            city: "Wien".into(),
+            cc: "at".into(),
+            lon: ax,
+            lat: lat0,
+            importance: 0.2,
+            osm_type: b'W',
+            osm_id: 1000 + s as u64,
+            lines: vec![vec![pt(ax, lat0), pt(bx, by)]],
+            ..Default::default()
+        });
+    }
+    b.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Poi,
+        key: "amenity".into(),
+        value: "cafe".into(),
+        names: vec!["Westend Cafe".into()],
+        city: "Wien".into(),
+        cc: "at".into(),
+        lon: lon0 - 0.035,
+        lat: lat0,
+        importance: 0.1,
+        osm_type: b'N',
+        osm_id: 9999,
+        ..Default::default()
+    });
+    b.finish(&dir.join("at.idx"), "test").unwrap();
+    let w = World::open(&dir).unwrap();
+    let name = |h: &tachyon::search::Hit| w.shards[h.shard as usize].strs().string(w.shards[h.shard as usize].ent(h.ent).name);
+    for (lon, label) in [(lon0, "east end"), (lon0 - 0.016, "middle"), (lon0 - 0.031, "west end")] {
+        let hits = w.reverse(lon, lat0, 5, 0.5);
+        let names: Vec<String> = hits.iter().map(name).collect();
+        assert!(names.iter().any(|n| n == "Langegasse"), "street must be found at its {label}, got {names:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reverse_finds_ew_and_ns_side_arms_within_one_cell() {
+    // 95 dense pieces on a main arm + 5 on an east-west side arm + 5 on a north-south side arm,
+    // all within a single grid cell: 2D sub-cell bucketing preserves both side arms
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-rev-side-arms", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("at", text::country_langs("at"));
+    let (lon0, lat0) = (16.41100f64, 48.17100f64);
+    let pt = |x: f64, y: f64| ((x * 1e5).round() as i32, (y * 1e5).round() as i32);
+    let add = |b: &mut Builder, ax: f64, ay: f64, bx: f64, by: f64, id: u64| {
+        b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::Street,
+            key: "highway".into(),
+            value: "residential".into(),
+            names: vec!["Ugasse".into()],
+            postcode: "1110".into(),
+            city: "Wien".into(),
+            cc: "at".into(),
+            lon: ax,
+            lat: ay,
+            importance: 0.2,
+            osm_type: b'W',
+            osm_id: id,
+            lines: vec![vec![pt(ax, ay), pt(bx, by)]],
+            ..Default::default()
+        });
+    };
+    for s in 0..95u32 {
+        let ax = lon0 + (s as f64) * 0.00001;
+        add(&mut b, ax, lat0, ax + 0.00001, lat0, 1000 + s as u64);
+    }
+    // east-west side arm in same grid cell
+    for s in 0..5u32 {
+        let ax = lon0 + 0.0055 + (s as f64) * 0.00004;
+        add(&mut b, ax, lat0, ax + 0.00004, lat0, 2000 + s as u64);
+    }
+    // north-south side arm at same longitude in same grid cell
+    for s in 0..5u32 {
+        let ay = lat0 + 0.0055 + (s as f64) * 0.00004;
+        add(&mut b, lon0, ay, lon0, ay + 0.00004, 3000 + s as u64);
+    }
+    b.finish(&dir.join("at.idx"), "test").unwrap();
+    let w = World::open(&dir).unwrap();
+    let f = tachyon::world::Filter::parse(&[], &["street"]);
+    for (lon, lat, label) in [(lon0 + 0.0056, lat0, "east-west arm"), (lon0, lat0 + 0.0056, "north-south arm")] {
+        let hits = w.reverse_filtered(lon, lat, 5, 0.1, Some(&f));
+        let names: Vec<String> = hits
+            .iter()
+            .map(|h| w.shards[h.shard as usize].strs().string(w.shards[h.shard as usize].ent(h.ent).name))
+            .collect();
+        assert!(names.iter().any(|n| n == "Ugasse"), "{label} must keep lines of its own, got {names:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bbox_only_finds_common_street_without_center() {
+    // issue #23: a very common word ("Hauptstrasse", exceeding CAP_BYTES) with only bbox and no
+    // lat/lon must still find the local street inside the box instead of returning 0 hits
+    let dir = std::env::temp_dir().join(format!("tachyon-test-{}-bbox-common", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("ch", text::country_langs("ch"));
+    // Add 9,000 higher-importance "Hauptstrasse" streets elsewhere in Switzerland so the posting list
+    // exceeds CAP_BYTES (16 KB) and the local low-importance street is far past the top-40 global cap.
+    for i in 0..9000u32 {
+        b.add(&tachyon::build::Place {
+            kind: tachyon::build::Kind::Street,
+            key: "highway".into(),
+            value: "residential".into(),
+            names: vec!["Hauptstrasse".into()],
+            city: format!("Ort{i}"),
+            cc: "ch".into(),
+            lon: 8.5 + (i % 100) as f64 * 0.002,
+            lat: 47.3 + (i / 100) as f64 * 0.002,
+            importance: 0.25,
+            osm_type: b'W',
+            osm_id: 10_000 + i as u64,
+            ..Default::default()
+        });
+    }
+    b.add(&tachyon::build::Place {
+        kind: tachyon::build::Kind::Street,
+        key: "highway".into(),
+        value: "secondary".into(),
+        names: vec!["Hauptstrasse".into()],
+        postcode: "2558".into(),
+        city: "Aegerten".into(),
+        cc: "ch".into(),
+        lon: 7.29689,
+        lat: 47.12459,
+        importance: 0.05,
+        osm_type: b'W',
+        osm_id: 902308771,
+        ..Default::default()
+    });
+    b.finish(&dir.join("ch.idx"), "test").unwrap();
+
+    let w = World::open(&dir).unwrap();
+    let hits = w.search(&Query {
+        q: "Hauptstrasse".into(),
+        limit: 10,
+        bbox: Some([7.29489, 47.12259, 7.29889, 47.12659]),
+        typos: true,
+        ..Default::default()
+    });
+    assert!(!hits.is_empty(), "bbox-only query for common street must find Aegerten Hauptstrasse");
+    let j: serde_json::Value = serde_json::from_str(&w.photon_json(&hits, "de")).unwrap();
+    assert_eq!(j["features"][0]["properties"]["osm_id"], 902308771);
+    assert_eq!(j["features"][0]["properties"]["city"], "Aegerten");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -365,6 +365,40 @@ fn around(s: &Shard, lon: f64, lat: f64, set: &IdSet, cands: &mut Vec<u32>) {
     }
 }
 
+/// Entries inside a bounding box: for boxes up to 256 grid cells, walk the cells directly and match
+/// against `set` (or accept cell entries up to a cap if `set` overflowed on a tiny box); for larger
+/// boxes, fall back to `around` at the map centre or box centre.
+fn in_bbox(s: &Shard, b: [f64; 4], center: Option<(f64, f64)>, set: &IdSet, complete: bool, cands: &mut Vec<u32>) {
+    let x0 = ((b[0] * UNIT).floor() as i32).div_euclid(CELL);
+    let x1 = ((b[2] * UNIT).ceil() as i32).div_euclid(CELL);
+    let y0 = ((b[1] * UNIT).floor() as i32).div_euclid(CELL);
+    let y1 = ((b[3] * UNIT).ceil() as i32).div_euclid(CELL);
+    let nx = (x1 - x0 + 1).max(0) as u64;
+    let ny = (y1 - y0 + 1).max(0) as u64;
+    let cells = nx.saturating_mul(ny);
+    if cells > 256 {
+        let (lon, lat) = center.unwrap_or(((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5));
+        around(s, lon, lat, set, cands);
+        return;
+    }
+    let scan_all = !complete && cells <= 9;
+    let cap = if scan_all { 4000 } else { 1000 };
+    let mut found = 0usize;
+    for cx in x0..=x1 {
+        for cy in y0..=y1 {
+            s.cell(cx, cy, |id| {
+                if found < cap && (scan_all || set.has(id)) {
+                    cands.push(id);
+                    found += 1;
+                }
+            });
+            if found >= cap {
+                return;
+            }
+        }
+    }
+}
+
 fn eq_norm_num(raw: &str, norm: &str) -> bool {
     raw.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).eq(norm.chars())
 }
@@ -914,8 +948,10 @@ fn run(
                 }
             }
             if both {
-                // the rarer word's entries around the centre of the map, else its most important ones
-                if let (Some(lon), Some(lat)) = (p.lon, p.lat) {
+                // the rarer word's entries inside the bounding box or around the centre of the map, else its most important ones
+                if let Some(b) = p.bbox {
+                    in_bbox(s, b, p.lon.zip(p.lat), set, held < SET_IDS, near);
+                } else if let (Some(lon), Some(lat)) = (p.lon, p.lat) {
                     around(s, lon, lat, set, near);
                 } else {
                     let mut n = 0;
@@ -928,7 +964,7 @@ fn run(
             }
         }
     } else {
-        // one common word: its most important entries, and its entries around the centre of the map
+        // one common word: its most important entries, and its entries inside the bounding box or around the map centre
         let i = 0;
         for &(id, _) in exp[i].ids.iter().take(3000) {
             cands.extend(s.postings(id).take(40));
@@ -948,7 +984,7 @@ fn run(
                 }
             }
         }
-        if let (Some(lon), Some(lat)) = (p.lon, p.lat) {
+        if p.bbox.is_some() || (p.lon.is_some() && p.lat.is_some()) {
             set.clear();
             let mut held = 0;
             names(i, &mut |e| {
@@ -956,7 +992,11 @@ fn run(
                 held += 1;
                 held < SET_IDS
             });
-            around(s, lon, lat, set, near);
+            if let Some(b) = p.bbox {
+                in_bbox(s, b, p.lon.zip(p.lat), set, held < SET_IDS, near);
+            } else if let (Some(lon), Some(lat)) = (p.lon, p.lat) {
+                around(s, lon, lat, set, near);
+            }
         }
     }
     // (entry numbers are ranks: the first are the most important)

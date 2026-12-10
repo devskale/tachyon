@@ -266,9 +266,12 @@ impl World {
                 picked.push(i)
             }
         };
-        // the countries of the places the query names
+        // the countries of the places the query names (restricted to bbox when given)
+        let bbox_shards = p.bbox.map(|b| self.shards_in_bbox(b));
         for i in self.named(p) {
-            pick(i, &mut picked);
+            if bbox_shards.as_ref().is_none_or(|a| a.contains(&i)) {
+                pick(i, &mut picked);
+            }
         }
         // no centre and no place named: the largest shards that know every word as typed
         if picked.is_empty() {

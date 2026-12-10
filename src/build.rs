@@ -396,8 +396,11 @@ impl Builder {
                         d.lang_names.push((l, sid));
                     }
                 }
+                // every piece's line, up to a generous bound: a long street merged from many OSM ways
+                // must keep geometry along its whole length. finish() subsamples to the reader's limit
+                // across 2D spatial buckets so every arm and end stays covered (issue #18).
                 for line in &p.lines {
-                    if d.lines.len() >= 16 {
+                    if d.lines.len() >= 512 {
                         break;
                     }
                     if line.len() >= 2 && !d.lines.iter().any(|l| l.first() == line.first() && l.last() == line.last()) {
@@ -725,6 +728,47 @@ impl Builder {
             keyed.dedup_by(|a, b| a.1 == b.1);
             d.nums = keyed.into_iter().map(|k| k.2).collect();
             d.nums.shrink_to_fit();
+        }
+
+        // ---- street polylines: keep at most 64 lines per street (the reader's limit), picked across
+        // 2D spatial buckets (grid cell + 4x4 sub-cell quadrants) instead of just the first pieces in
+        // dump order (issue #18: a long street whose stored lines cover only one end is invisible to
+        // /reverse at the other, and 2D sub-cell bucketing protects both east-west and north-south arms).
+        for d in drafts.iter_mut() {
+            if d.lines.len() <= 64 {
+                d.lines.shrink_to_fit();
+                continue;
+            }
+            let bucket_of = |l: &[(i32, i32)]| -> (i32, i32, i32, i32) {
+                let &(x, y) = l.first().unwrap_or(&(0, 0));
+                let bx = (x.rem_euclid(CELL) * 4 / CELL).min(3);
+                let by = (y.rem_euclid(CELL) * 4 / CELL).min(3);
+                (x.div_euclid(CELL), y.div_euclid(CELL), bx, by)
+            };
+            let mut by_bucket: std::collections::BTreeMap<(i32, i32, i32, i32), std::collections::VecDeque<usize>> =
+                std::collections::BTreeMap::new();
+            for (i, line) in d.lines.iter().enumerate() {
+                by_bucket.entry(bucket_of(line)).or_default().push_back(i);
+            }
+            let mut buckets: Vec<((i32, i32, i32, i32), std::collections::VecDeque<usize>)> = by_bucket.into_iter().collect();
+            let mut picked: Vec<Vec<(i32, i32)>> = Vec::with_capacity(64);
+            'rounds: loop {
+                let mut any = false;
+                buckets.sort_by_key(|(k, v)| (v.len(), *k));
+                for (_, v) in buckets.iter_mut() {
+                    if let Some(i) = v.pop_front() {
+                        picked.push(std::mem::take(&mut d.lines[i]));
+                        any = true;
+                        if picked.len() >= 64 {
+                            break 'rounds;
+                        }
+                    }
+                }
+                if !any {
+                    break;
+                }
+            }
+            d.lines = picked;
         }
 
         // ---- words: every entry's names and extras, every place tuple's and every class's words

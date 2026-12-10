@@ -465,10 +465,10 @@ fn place(mut p: RawPlace) -> Option<Place> {
         p.geometry
             .map(|g| {
                 g.0.into_iter()
-                    .take(8)
+                    .take(16)
                     .map(|pts| {
                         let u: Vec<(i32, i32)> = pts.into_iter().map(|[x, y]| ((x * 1e5).round() as i32, (y * 1e5).round() as i32)).collect();
-                        simplify(&u, 225.0, 32)
+                        simplify(&u, 225.0, 64)
                     })
                     .filter(|l| l.len() >= 2)
                     .collect()

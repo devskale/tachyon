@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.11 (2026-12-10)
+
+Spatial candidate gathering for `bbox`-only forward searches and full-length street polyline coverage for `/reverse`. Thanks to @heldchen (Thomas, #23) and @devskale (#18, PR #22).
+
+### Fixes and performance
+- **Forward search with `bbox` without `lat`/`lon` (#23):** For common query words whose posting list exceeds `CAP_BYTES` (such as `Hauptstrasse` in Switzerland), `search::run` previously walked spatial grid cells only when both `lon` and `lat` were supplied, so a `bbox`-only query (`q=Hauptstrasse&bbox=7.29489,47.12259,7.29889,47.12659`) discarded the local street before the bounding-box check ran. Added `in_bbox()` to walk the grid cells inside the bounding box directly (falling back to `around()` at the map or box centre for large boxes > 256 cells, and scanning all cell entries on tiny boxes <= 9 cells if the posting set overflows), and filtered `World::route` place-name picks against `bbox` shards so out-of-box namesakes never starve in-box shards. Works immediately on existing `v3` shards without rebuilding.
+- **Full-length street polylines for `/reverse` (#18, PR #22):** `tachyon build` previously kept only the first 16 line pieces per merged street in dump order (8 per dump entry, 32 points each), leaving long streets like Simmeringer Hauptstrasse in Vienna blind along parts of their length on `/reverse?layer=street`. The builder now retains up to 512 pieces per street (16 per dump entry, 64 simplified points each) and subsamples streets with more than 64 lines round-robin across 2D 4x4 sub-cell spatial buckets (protecting both east-west and north-south side arms and U-turns within a single cell, with deterministic bucket ordering). Backwards-compatible with existing `v3` shards (rebuild shards to populate the wider street geometry; adds ~0.36 % to `at.idx`).
+
+### Before vs after (`v0.1.10` vs `v0.1.11`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, 16 load clients on CPUs 8-15, `--answer-cache-mb 0`):
+
+| Metric | `v0.1.10` | `v0.1.11` | Delta |
+| --- | ---: | ---: | ---: |
+| **CH+LI `q=Hauptstrasse` + `bbox` only (#23)** (Aegerten) | 0 hits (`X-Shards: ch`) | **1 hit (`902308771`, Hauptstrasse, Aegerten)** | **Fixed (#23)** |
+| **Vienna long-street `/reverse` coverage (#18, PR #22, rebuilt `at.idx`)** | 242 blind points across 213 streets | **0 blind points** (2D 4x4 sub-cell bucketing) | **Fixed (#18)** |
+| **AT forward accuracy** (`at-drawn-7`, 979 queries) | 952/979 (MRR 0.9825) | **952/979 (MRR 0.9825)** | 0 regressions |
+| **AT forward throughput** (`at.idx`, 16 clients) | 24,516 req/s (p50 0.4 ms / p95 2.0 ms) | 24,442 req/s (p50 0.4 ms / p95 2.0 ms) | -0.30 % (unchanged) |
+
 ## 0.1.10 (2026-12-10)
 
 Numeric postcode prefix autocomplete and dictionary-aware multi-shard routing for numeric-only queries. Thanks to @heldchen (Thomas, #21).

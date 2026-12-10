@@ -1019,13 +1019,13 @@ pub fn run(data: &str, listen: &str, o: &Options) {
         }
     };
     eprintln!(
-        "tachyon: {} opened in {:.3} s ({} shards, {} entries, {} house numbers, {} MB on disk)",
+        "tachyon: {} opened in {:.3} s ({} shards, {} entries, {} house numbers, {:.1} MB on disk)",
         first.source,
         t.elapsed().as_secs_f64(),
         first.shards.len(),
         first.entries(),
         first.house_numbers(),
-        first.bytes() >> 20
+        first.bytes() as f64 / 1e6
     );
     let cors_origin = match &o.cors_origin {
         Some(raw) => match validate_cors_origin(raw) {
@@ -1090,11 +1090,11 @@ pub fn run(data: &str, listen: &str, o: &Options) {
             let order = w.warm_order(&first);
             warm(&sh, &w, &order, 0, &mut budget);
             sh.warm_done.store(true, Relaxed);
-            eprintln!("tachyon: ready, {} MB read ahead in {:.1} s", sh.stats.warmed.load(Relaxed) >> 20, t.elapsed().as_secs_f64());
+            eprintln!("tachyon: ready, {:.1} MB read ahead in {:.1} s", sh.stats.warmed.load(Relaxed) as f64 / 1e6, t.elapsed().as_secs_f64());
             // then the rest, the shards asked so far first
             let order = w.warm_order(&first);
             warm(&sh, &w, &order, 1, &mut budget);
-            eprintln!("tachyon: {} MB read ahead in {:.1} s", sh.stats.warmed.load(Relaxed) >> 20, t.elapsed().as_secs_f64());
+            eprintln!("tachyon: {:.1} MB read ahead in {:.1} s", sh.stats.warmed.load(Relaxed) as f64 / 1e6, t.elapsed().as_secs_f64());
         });
     }
 

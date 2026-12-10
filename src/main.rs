@@ -100,7 +100,7 @@ fn finish(b: Builder, out: &Path, stamp: &str) {
     FRESH.with(|f| f.borrow_mut().push(file.clone()));
     match b.finish(&file, stamp) {
         Ok(s) => eprintln!(
-            "{cc}: {} entries ({} places, {} streets of which {} parts of a town, {} objects), {} house numbers, {} words, {} MB, written in {:.1} s",
+            "{cc}: {} entries ({} places, {} streets of which {} parts of a town, {} objects), {} house numbers, {} words, {:.1} MB, written in {:.1} s",
             s.entries,
             s.places,
             s.streets,
@@ -108,7 +108,7 @@ fn finish(b: Builder, out: &Path, stamp: &str) {
             s.pois,
             s.house_numbers,
             s.words,
-            s.bytes >> 20,
+            s.bytes as f64 / 1e6,
             t.elapsed().as_secs_f64()
         ),
         Err(e) => {

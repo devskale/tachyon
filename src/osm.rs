@@ -349,13 +349,14 @@ impl<'a> Block<'a> {
     }
 }
 
-/// Runs `work` over blobs on several threads; every thread has its own state from `init`, all returned.
+/// Runs `work` over blobs on several threads; every thread has its own state from `init`, all returned. `work`
+/// gets the blob's number in `blobs`: which thread reads which blob depends on timing.
 fn each_block<L: Send>(
     path: &Path,
     blobs: &[Blob],
     threads: usize,
     init: impl Fn() -> L + Sync,
-    work: impl Fn(&Block, &mut L) + Sync,
+    work: impl Fn(usize, &Block, &mut L) + Sync,
 ) -> io::Result<Vec<L>> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|sc| {
@@ -371,7 +372,7 @@ fn each_block<L: Send>(
                             return Ok(local);
                         }
                         inflate(&f, blobs[i], &mut raw, &mut data)?;
-                        work(&block(&data), &mut local);
+                        work(i, &block(&data), &mut local);
                     }
                 })
             })
@@ -750,8 +751,8 @@ pub fn read(
     log(format!("{} blocks: {} of nodes, {} of ways, {} of relations", blobs.len(), w0, r0 - w0, blobs.len() - r0));
 
     // 1. the boundaries and the ways that draw them
-    let found = each_block(path, &blobs[r0..], threads, Vec::new, |b, out: &mut Vec<(Area, Vec<u64>)>| {
-        b.relations(|_, tags, ways| {
+    let found = each_block(path, &blobs[r0..], threads, Vec::new, |_, b, out: &mut Vec<(u64, Area, Vec<u64>)>| {
+        b.relations(|id, tags, ways| {
             let kind = tag(tags, "boundary");
             let (level, name) = match kind {
                 "administrative" => (tag(tags, "admin_level").parse::<u8>().unwrap_or(0), tag(tags, "name")),
@@ -771,12 +772,15 @@ pub fn read(
                 slab: 1,
                 slab_at: Vec::new(),
             };
-            out.push((area, ways.to_vec()));
+            out.push((id, area, ways.to_vec()));
         })
     })?;
+    // in relation order, not thread order: where areas of one level overlap, the last one wins
+    let mut found: Vec<_> = found.into_iter().flatten().collect();
+    found.sort_unstable_by_key(|f| f.0);
     let mut areas: Vec<Area> = Vec::new();
     let mut owner: Vec<(u64, u32)> = Vec::new();
-    for (area, ways) in found.into_iter().flatten() {
+    for (_, area, ways) in found {
         owner.extend(ways.into_iter().map(|w| (w, areas.len() as u32)));
         areas.push(area);
     }
@@ -789,7 +793,7 @@ pub fn read(
     log(format!("{} boundaries drawn by {} ways", areas.len(), owner.len()));
 
     // 2. the nodes needed
-    let parts = each_block(path, &blobs[w0..r0], threads, Vec::new, |b, out: &mut Vec<u64>| {
+    let parts = each_block(path, &blobs[w0..r0], threads, Vec::new, |_, b, out: &mut Vec<u64>| {
         b.ways(|id, tags, refs| {
             if !owned(id).is_empty() {
                 out.extend_from_slice(refs);
@@ -812,7 +816,7 @@ pub fn read(
         &blobs[..w0],
         threads,
         || (),
-        |b, _| {
+        |_, b, _| {
             let mut at = usize::MAX;
             b.nodes(|id, x, y, _| {
                 // (ids rise within a block: found once, then walked)
@@ -830,7 +834,7 @@ pub fn read(
         let v = coords[i].load(Relaxed);
         (v != UNSET).then_some(((v >> 32) as u32 as i32, v as u32 as i32))
     };
-    let parts = each_block(path, &blobs[w0..r0], threads, Vec::new, |b, out: &mut Vec<(u32, [i32; 4])>| {
+    let parts = each_block(path, &blobs[w0..r0], threads, Vec::new, |_, b, out: &mut Vec<(u32, [i32; 4])>| {
         b.ways(|id, _, refs| {
             let owners = owned(id);
             if owners.is_empty() {
@@ -852,31 +856,31 @@ pub fn read(
     log(format!("{n_areas} boundaries with a shape"));
 
     // 4. every named object and every address
-    let (tx, rx) = sync_channel::<Vec<Place>>(64);
+    // (every block sends one batch, numbered: node blocks 0.., way blocks w0.., the states and counties r0; the
+    // builder depends on the order places come in, so they are handed on in that order, not as threads finish)
+    let (tx, rx) = sync_channel::<(usize, Vec<Place>)>(64);
     let mut places = 0u64;
     std::thread::scope(|sc| -> io::Result<()> {
         let areas = &areas;
         let point = &point;
         let blobs = &blobs;
         let worker = sc.spawn(move || -> io::Result<()> {
-            let send = |out: &mut Vec<Place>, force: bool| {
-                if out.len() >= 4096 || (force && !out.is_empty()) {
-                    let _ = tx.send(std::mem::take(out));
-                }
+            let send = |seq: usize, out: Vec<Place>| {
+                let _ = tx.send((seq, out));
             };
             each_block(
                 path,
                 &blobs[..w0],
                 threads,
                 || (),
-                |b, _| {
+                |i, b, _| {
                     let mut out = Vec::new();
                     b.nodes(|id, x, y, tags| {
                         if interesting(tags) {
                             out.extend(to_place(cc, tags, b'N', id, x, y, None, areas, langs));
                         }
                     });
-                    send(&mut out, true);
+                    send(i, out);
                 },
             )?;
             each_block(
@@ -884,7 +888,7 @@ pub fn read(
                 &blobs[w0..r0],
                 threads,
                 || (),
-                |b, _| {
+                |i, b, _| {
                     let mut out = Vec::new();
                     let mut some = Vec::new();
                     b.ways(|id, tags, refs| {
@@ -909,7 +913,7 @@ pub fn read(
                         };
                         out.extend(to_place(cc, tags, b'W', id, x, y, Some(bb), areas, langs));
                     });
-                    send(&mut out, true);
+                    send(w0 + i, out);
                 },
             )?;
             // states and counties as places of their own
@@ -933,12 +937,18 @@ pub fn read(
                     ..Default::default()
                 });
             }
-            send(&mut out, true);
+            send(r0, out);
             Ok(())
         });
-        for batch in rx {
-            places += batch.len() as u64;
-            batch.into_iter().for_each(&mut each);
+        let mut waiting: HashMap<usize, Vec<Place>> = HashMap::new();
+        let mut next = 0;
+        for (seq, batch) in rx {
+            waiting.insert(seq, batch);
+            while let Some(batch) = waiting.remove(&next) {
+                next += 1;
+                places += batch.len() as u64;
+                batch.into_iter().for_each(&mut each);
+            }
         }
         worker.join().expect("the reading threads")
     })?;

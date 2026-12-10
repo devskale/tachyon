@@ -1,0 +1,310 @@
+name: Prebuilt Shards
+
+on:
+  schedule:
+    # Weekly on Tuesdays at 04:30 UTC (after GraphHopper refreshes its weekly planet dump)
+    - cron: "30 4 * * 2"
+  workflow_dispatch:
+    inputs:
+      countries:
+        description: "Comma-separated ISO country codes (e.g. at,de,ch). Leave empty to build the entire planet + world.idx."
+        required: false
+        default: ""
+        type: string
+      include_bev:
+        description: "Enrich Austria (at.idx) with the official Austrian BEV address register (CC BY 4.0)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  ORAS_VERSION: "1.4.0"
+  ORAS_SHA256: "d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1"
+  PLANET_URL: "https://download1.graphhopper.com/public/photon-dump-planet-1.0-latest.jsonl.zst"
+  AT_URL: "https://download1.graphhopper.com/public/europe/austria/photon-dump-austria-1.0-latest.jsonl.zst"
+  BEV_URL: "https://data.bev.gv.at/download/Adressregister/Adresse_Relationale_Tabellen_Stichtagsdaten.zip"
+  UA: "tachyon-shards-builder/1.0 (+https://github.com/marselnenaj/tachyon)"
+
+jobs:
+  build-and-publish:
+    name: Build & publish OCI shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install tools (zstd, oras)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd unzip python3
+          curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz" -o oras.tar.gz
+          printf '%s  oras.tar.gz\n' "$ORAS_SHA256" | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -m 0755 oras /usr/local/bin/oras
+          rm -f oras oras.tar.gz
+          oras version
+
+      - name: Download latest Tachyon release binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAG=$(gh release view --repo "$REPO" --json tagName --jq '.tagName')
+          echo "TACHYON_TAG=$TAG" >> "$GITHUB_ENV"
+          ASSET="tachyon-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+          gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --pattern "SHA256SUMS"
+          grep "  ${ASSET}\$" SHA256SUMS | sha256sum -c -
+          tar -xzf "$ASSET" tachyon
+          sudo install -m 0755 tachyon /usr/local/bin/tachyon
+          rm -f tachyon "$ASSET" SHA256SUMS
+
+      - name: Validate inputs and build shards
+        env:
+          COUNTRIES: ${{ inputs.countries }}
+          INCLUDE_BEV: ${{ inputs.include_bev }}
+        run: |
+          set -euo pipefail
+          COUNTRIES=$(printf '%s' "${COUNTRIES:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+          if [ -n "$COUNTRIES" ]; then
+            if ! printf '%s' "$COUNTRIES" | grep -Eq '^[a-z]{2}(,[a-z]{2})*$'; then
+              echo "Invalid countries input: expected comma-separated 2-letter ISO codes" >&2
+              exit 1
+            fi
+          fi
+          mkdir -p shards
+
+          # Optional Austrian BEV address register when building Austria or the full planet
+          BEV_DIR=""
+          WANTS_AT=0
+          if [ -z "$COUNTRIES" ] || printf ',%s,' "$COUNTRIES" | grep -q ',at,'; then
+            WANTS_AT=1
+          fi
+          if [ "$WANTS_AT" = "1" ] && [ "${INCLUDE_BEV:-true}" != "false" ]; then
+            echo "Downloading Austrian BEV address register..."
+            if curl -fsSL -A "$UA" --retry 3 --retry-delay 15 --max-time 600 "$BEV_URL" -o bev.zip; then
+              mkdir -p bev
+              unzip -q -o bev.zip -d bev
+              rm -f bev.zip
+              if [ -f bev/ADRESSE.csv ] && [ -f bev/STRASSE.csv ] && [ -f bev/GEMEINDE.csv ]; then
+                BEV_DIR="$PWD/bev"
+              else
+                echo "Warning: BEV archive missing expected CSVs, continuing with OSM only"
+                rm -rf bev
+              fi
+            else
+              echo "Warning: BEV download failed, continuing with OSM only"
+            fi
+          fi
+
+          if [ "$COUNTRIES" = "at" ]; then
+            echo "Streaming Austria extract..."
+            if [ -n "$BEV_DIR" ]; then
+              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+            else
+              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --out shards
+            fi
+          elif [ -n "$COUNTRIES" ]; then
+            echo "Streaming planet dump for countries: $COUNTRIES..."
+            curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$PLANET_URL" | zstd -dc | tachyon build --dump - --only "$COUNTRIES" --out shards
+            if [ "$WANTS_AT" = "1" ] && [ -n "$BEV_DIR" ]; then
+              echo "Rebuilding at.idx with Austrian BEV register..."
+              rm -f shards/at.idx shards/at.*.idx
+              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+            fi
+          else
+            echo "Streaming full planet dump..."
+            curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$PLANET_URL" | zstd -dc | tachyon build --dump - --out shards --world
+            if [ -n "$BEV_DIR" ]; then
+              echo "Rebuilding at.idx with Austrian BEV register..."
+              rm -f shards/at.idx shards/at.*.idx
+              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+            fi
+          fi
+          rm -rf bev
+
+          # Smoke-check built shards before publishing
+          COUNT=$(find shards -maxdepth 1 -name '*.idx' | wc -l)
+          echo "Built $COUNT shard files:"
+          tachyon info --data shards | tail -n 10
+          if [ -z "$COUNTRIES" ] && [ "$COUNT" -lt 200 ]; then
+            echo "Expected >= 200 shards for full planet build, got $COUNT" >&2
+            exit 1
+          fi
+          if [ "$COUNT" -lt 1 ]; then
+            echo "No shards built" >&2
+            exit 1
+          fi
+          if [ -f shards/at.idx ]; then
+            tachyon query --data shards/at.idx --limit 1 --json "Stephansplatz Wien" | grep -q "Stephansplatz"
+          fi
+
+      - name: Push shards to GHCR via ORAS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          TACHYON_TAG: ${{ env.TACHYON_TAG }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
+          REGISTRY="ghcr.io/${REPO_LOWER}/shards"
+          CREATED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          printf '%s' "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+          cat <<'EOF' > shards/ATTRIBUTION.txt
+          Tachyon prebuilt geocoding shard (format v3)
+          Source: https://github.com/marselnenaj/tachyon
+
+          Data attribution:
+          - Places, streets, and objects: (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright).
+          - Weekly Photon JSON exports: GraphHopper (https://download1.graphhopper.com/public/).
+          - Austria (at.idx) additionally incorporates: (c) Oesterreichisches Adressregister, BEV (https://www.bev.gv.at), CC BY 4.0.
+          EOF
+
+          # Collect unique shard groups (e.g. at, de, us, world)
+          GROUPS=$(find shards -maxdepth 1 -name '*.idx' -printf '%f\n' | sed -E 's/(\.[0-9]+)?\.idx$//' | sort -u)
+
+          push_one() {
+            cc="$1"
+            shift
+            files=("$@")
+            args=()
+            for f in "${files[@]}"; do
+              args+=("${f}:application/vnd.tachyon.idx.v3")
+            done
+            args+=("ATTRIBUTION.txt:text/plain")
+            for attempt in 1 2 3; do
+              if oras push \
+                --artifact-type "application/vnd.tachyon.shard.v3" \
+                --annotation "org.opencontainers.image.source=https://github.com/${REPO}" \
+                --annotation "org.opencontainers.image.licenses=ODbL-1.0" \
+                --annotation "org.opencontainers.image.version=${TACHYON_TAG}" \
+                --annotation "org.opencontainers.image.created=${CREATED}" \
+                --annotation "org.opencontainers.image.description=Prebuilt Tachyon v3 geocoding shard (${cc})" \
+                "${REGISTRY}:${cc},v3-${cc}" \
+                "${args[@]}" >/dev/null; then
+                echo "Pushed ${cc} (${#files[@]} file(s))"
+                return 0
+              fi
+              echo "Retry ${attempt} failed for ${cc}, sleeping..." >&2
+              sleep $((attempt * 10))
+            done
+            echo "Failed to push ${cc}" >&2
+            return 1
+          }
+
+          (
+            cd shards
+            for cc in $GROUPS; do
+              files=()
+              [ -f "${cc}.idx" ] && files+=("${cc}.idx")
+              for extra in "${cc}".*.idx; do
+                [ -f "$extra" ] && files+=("$extra")
+              done
+              [ "${#files[@]}" -gt 0 ] || continue
+              push_one "$cc" "${files[@]}"
+            done
+          )
+
+          # Update catalog index (merging with previous index when doing a partial build)
+          mkdir -p prev-index
+          oras pull "${REGISTRY}:index" -o prev-index >/dev/null 2>&1 || true
+          python3 - "$PWD/shards" "$PWD/prev-index/shards.json" "$REGISTRY" "$TACHYON_TAG" "$CREATED" <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+
+          shards_dir, prev_path, registry, tachyon_tag, created = sys.argv[1:6]
+          catalog = {"format": "v3", "registry": registry, "tachyon_version": tachyon_tag, "updated_at": created, "shards": {}}
+          if os.path.isfile(prev_path):
+              try:
+                  old = json.load(open(prev_path))
+                  if isinstance(old.get("shards"), dict):
+                      catalog["shards"].update(old["shards"])
+              except Exception:
+                  pass
+
+          groups = {}
+          for fn in sorted(os.listdir(shards_dir)):
+              if not fn.endswith(".idx"):
+                  continue
+              cc = re.sub(r"(\.[0-9]+)?\.idx$", "", fn)
+              groups.setdefault(cc, []).append(fn)
+
+          for cc, files in sorted(groups.items()):
+              total_bytes = 0
+              file_entries = []
+              for fn in files:
+                  path = os.path.join(shards_dir, fn)
+                  sz = os.path.getsize(path)
+                  total_bytes += sz
+                  h = hashlib.sha256()
+                  with open(path, "rb") as fp:
+                      for chunk in iter(lambda: fp.read(1 << 20), b""):
+                          h.update(chunk)
+                  file_entries.append({"name": fn, "bytes": sz, "sha256": h.hexdigest()})
+              data_date = ""
+              try:
+                  out = subprocess.check_output(["tachyon", "info", "--data", os.path.join(shards_dir, files[0])], text=True)
+                  m = re.search(r"data of ([0-9-]+)", out)
+                  if m:
+                      data_date = m.group(1)
+              except Exception:
+                  pass
+              catalog["shards"][cc] = {
+                  "tag": cc,
+                  "format_tag": f"v3-{cc}",
+                  "bytes": total_bytes,
+                  "data_date": data_date,
+                  "updated_at": created,
+                  "files": file_entries,
+              }
+
+          with open(os.path.join(shards_dir, "shards.json"), "w") as fp:
+              json.dump(catalog, fp, indent=2, sort_keys=True)
+              fp.write("\n")
+          print(f"Catalog contains {len(catalog['shards'])} shard entries")
+          PY
+
+          (
+            cd shards
+            oras push \
+              --artifact-type "application/vnd.tachyon.index.v3" \
+              --annotation "org.opencontainers.image.source=https://github.com/${REPO}" \
+              --annotation "org.opencontainers.image.licenses=ODbL-1.0" \
+              --annotation "org.opencontainers.image.created=${CREATED}" \
+              --annotation "org.opencontainers.image.description=Catalog of prebuilt Tachyon v3 geocoding shards" \
+              "${REGISTRY}:index,v3-index" \
+              "shards.json:application/json" \
+              "ATTRIBUTION.txt:text/plain"
+          )
+
+      - name: Prune untagged GHCR shard versions older than 14 days
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PKG=$(python3 -c 'import urllib.parse, sys; r = sys.argv[1].split("/", 1)[1].lower(); print(urllib.parse.quote(f"{r}/shards", safe=""))' "$REPO")
+          CUTOFF=$(date -u -d '14 days ago' +"%Y-%m-%dT%H:%M:%SZ")
+          IDS=$(gh api --paginate "/users/${OWNER}/packages/container/${PKG}/versions?per_page=100" \
+            --jq ".[] | select((.metadata.container.tags | length) == 0 and .updated_at < \"${CUTOFF}\") | .id" 2>/dev/null || true)
+          deleted=0
+          for id in $IDS; do
+            gh api -X DELETE "/users/${OWNER}/packages/container/${PKG}/versions/${id}" >/dev/null 2>&1 && deleted=$((deleted + 1)) || true
+          done
+          echo "Pruned $deleted untagged shard versions older than 14 days"

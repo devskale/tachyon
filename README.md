@@ -91,6 +91,30 @@ docker run -p 8789:8789 -v "$PWD/shards:/data:ro" ghcr.io/marselnenaj/tachyon
 
 `tachyon serve` handles `SIGTERM` and `SIGINT` directly, so `docker stop` exits immediately without `--init`. To build the image yourself: `docker build -t tachyon .`
 
+### Prebuilt shards (skip the build step)
+
+Ready-to-use `v3` country shards (refreshed weekly from GraphHopper's Photon export, plus the Austrian BEV address register for `at`) are published as OCI artifacts at [`ghcr.io/marselnenaj/tachyon/shards`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon%2Fshards). Pull any country code (`at`, `de`, `ch`, `us`, ...) or `world` with [ORAS](https://oras.land) and serve immediately without building:
+
+```sh
+# Pull one or more countries (or pin the format version with v3-at)
+oras pull ghcr.io/marselnenaj/tachyon/shards:at -o shards
+oras pull ghcr.io/marselnenaj/tachyon/shards:de -o shards
+# Optional: pull shards.json catalog listing all available countries and SHA-256 sums
+oras pull ghcr.io/marselnenaj/tachyon/shards:index -o shards
+
+tachyon serve --data shards --listen 127.0.0.1:8789
+```
+
+Or run with Docker without installing `oras` locally:
+
+```sh
+mkdir -p shards
+docker run --rm -v "$PWD/shards:/data" ghcr.io/oras-project/oras:v1.4.0 pull ghcr.io/marselnenaj/tachyon/shards:at -o /data
+docker run -p 8789:8789 -v "$PWD/shards:/data:ro" ghcr.io/marselnenaj/tachyon
+```
+
+The `tachyon` binary stays self-contained with zero HTTP/TLS client dependencies; shard pulling happens outside the server process.
+
 ### Build the entire planet (~22 minutes on one machine)
 
 ```sh

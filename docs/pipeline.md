@@ -96,3 +96,16 @@ mv -Tf /var/lib/geocoder/current.next /var/lib/geocoder/current
 ```
 
 Always build into a separate directory on the same filesystem so `mv` is atomic and `tachyon serve` never opens a half-written file. [docs/benchmark.md](benchmark.md) has the measured build times and live-swap latency.
+
+## Prebuilt OCI shards (GHCR)
+
+A weekly GitHub Actions workflow (`.github/workflows/shards.yml`) streams the latest GraphHopper planet dump (plus the Austrian BEV address register for `at.idx`), runs `tachyon build`, and pushes each country shard as an OCI artifact to `ghcr.io/marselnenaj/tachyon/shards`:
+
+- Per-country tags: `:<cc>` (latest) and `:v3-<cc>` (pinned to shard format `v3`), e.g. `:at`, `:de`, `:ch`, `:us`, `:world`.
+- Catalog tag: `:index` (`shards.json` with all available country codes, byte sizes, `data_date`, and SHA-256 checksums).
+- Every artifact includes `ATTRIBUTION.txt` with ODbL 1.0 and BEV CC BY 4.0 notices.
+
+```sh
+oras pull ghcr.io/marselnenaj/tachyon/shards:at -o /var/lib/geocoder/staging
+mv /var/lib/geocoder/staging/at.idx /var/lib/geocoder/world/at.idx
+```

@@ -26,23 +26,38 @@ All 20,292 quality questions were drawn at random from the data both engines hol
 
 ---
 
-## Quick start
+## Quick start (10 seconds, no build required)
 
-Prebuilt static binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with `SHA256SUMS` are attached to [GitHub Releases](https://github.com/marselnenaj/tachyon/releases), or build from source with Rust 1.75+:
+Ready-to-use `v3` country shards (refreshed weekly from GraphHopper's Photon export, plus the Austrian BEV address register for `at`) are published as OCI artifacts at [`ghcr.io/marselnenaj/tachyon/shards`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon%2Fshards).
+
+### Option 1: Docker Compose (zero local tools)
 
 ```sh
-# Install from GitHub (or `cargo install --path .` from a clone)
-cargo install --git https://github.com/marselnenaj/tachyon
+curl -fsSLO https://raw.githubusercontent.com/marselnenaj/tachyon/main/compose.yml
+TACHYON_SHARDS="at de ch" docker compose up
+```
 
-# Download one country from GraphHopper's weekly Photon export and build a shard
-curl -LO https://download1.graphhopper.com/public/europe/austria/photon-dump-austria-1.0-latest.jsonl.zst
-zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | tachyon build --dump - --out shards
+That pulls the requested prebuilt shards (verified by SHA-256), starts Tachyon on `http://127.0.0.1:8789`, and skips unchanged shards on restarts. Pass any space-separated 2-letter ISO country codes (add `world` for multi-country global city routing).
 
-# Query from the CLI
-tachyon query --data shards --at 16.37,48.21 Mariahilfer Str 120
+### Option 2: Single binary + prebuilt shards (no Docker, no Rust)
+
+Prebuilt static binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with `SHA256SUMS` are attached to [GitHub Releases](https://github.com/marselnenaj/tachyon/releases):
+
+```sh
+# Install tachyon (verifies SHA-256)
+curl -fsSL https://raw.githubusercontent.com/marselnenaj/tachyon/main/scripts/install.sh | sh
+
+# Pull one or more prebuilt shards (uses curl only, verifies OCI SHA-256)
+curl -fsSL https://raw.githubusercontent.com/marselnenaj/tachyon/main/scripts/pull-shards.sh | sh -s -- at
 
 # Start the HTTP server (drop-in Photon API)
 tachyon serve --data shards --listen 127.0.0.1:8789
+```
+
+Prefer [ORAS](https://oras.land)? Any country code (`at`, `de`, `ch`, `us`, ...), `world`, or the `index` (`shards.json`) catalog can also be pulled directly:
+
+```sh
+oras pull ghcr.io/marselnenaj/tachyon/shards:at -o shards
 ```
 
 Query over HTTP:
@@ -74,46 +89,31 @@ curl 'http://127.0.0.1:8789/api?q=stephansp&lat=48.21&lon=16.37&limit=1'
 }
 ```
 
-### Docker
+### Option 3: Build from source or build your own shards
 
-A prebuilt image for `linux/amd64` and `linux/arm64` is published to [`ghcr.io/marselnenaj/tachyon`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon): `latest` follows `main`, and each release tag `vX.Y.Z` is published as `X.Y.Z` and `X.Y`. The image holds only the static binary (about 2.5 MB, `FROM scratch`) and runs as user `65534`.
+Build from source with Rust 1.75+:
+
+```sh
+cargo install --git https://github.com/marselnenaj/tachyon
+
+# Download one country from GraphHopper's weekly Photon export and build a shard
+curl -LO https://download1.graphhopper.com/public/europe/austria/photon-dump-austria-1.0-latest.jsonl.zst
+zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | tachyon build --dump - --out shards
+
+# Query from the CLI
+tachyon query --data shards --at 16.37,48.21 Mariahilfer Str 120
+```
+
+### Docker (standalone)
+
+A prebuilt image for `linux/amd64` and `linux/arm64` is published to [`ghcr.io/marselnenaj/tachyon`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon): `latest` follows `main`, and each release tag `vX.Y.Z` is published as `X.Y.Z` and `X.Y`. The image holds only the static binary (about 2.2 MB, `FROM scratch`) and runs as user `65534`.
 
 ```sh
 docker pull ghcr.io/marselnenaj/tachyon
-
-# Build shards into ./shards (the directory must be writable by uid 65534)
-mkdir -p shards && chmod 777 shards
-zstd -dc photon-dump-austria-1.0-latest.jsonl.zst | docker run --rm -i -v "$PWD/shards:/data" ghcr.io/marselnenaj/tachyon build --dump - --out /data
-
-# Serve them
 docker run -p 8789:8789 -v "$PWD/shards:/data:ro" ghcr.io/marselnenaj/tachyon
 ```
 
 `tachyon serve` handles `SIGTERM` and `SIGINT` directly, so `docker stop` exits immediately without `--init`. To build the image yourself: `docker build -t tachyon .`
-
-### Prebuilt shards (skip the build step)
-
-Ready-to-use `v3` country shards (refreshed weekly from GraphHopper's Photon export, plus the Austrian BEV address register for `at`) are published as OCI artifacts at [`ghcr.io/marselnenaj/tachyon/shards`](https://github.com/marselnenaj/tachyon/pkgs/container/tachyon%2Fshards). Pull any country code (`at`, `de`, `ch`, `us`, ...) or `world` with [ORAS](https://oras.land) and serve immediately without building:
-
-```sh
-# Pull one or more countries (or pin the format version with v3-at)
-oras pull ghcr.io/marselnenaj/tachyon/shards:at -o shards
-oras pull ghcr.io/marselnenaj/tachyon/shards:de -o shards
-# Optional: pull shards.json catalog listing all available countries and SHA-256 sums
-oras pull ghcr.io/marselnenaj/tachyon/shards:index -o shards
-
-tachyon serve --data shards --listen 127.0.0.1:8789
-```
-
-Or run with Docker without installing `oras` locally:
-
-```sh
-mkdir -p shards
-docker run --rm -v "$PWD/shards:/data" ghcr.io/oras-project/oras:v1.4.0 pull ghcr.io/marselnenaj/tachyon/shards:at -o /data
-docker run -p 8789:8789 -v "$PWD/shards:/data:ro" ghcr.io/marselnenaj/tachyon
-```
-
-The `tachyon` binary stays self-contained with zero HTTP/TLS client dependencies; shard pulling happens outside the server process.
 
 ### Build the entire planet (~22 minutes on one machine)
 

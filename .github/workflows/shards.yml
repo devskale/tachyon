@@ -177,6 +177,7 @@ jobs:
 
           # Collect unique shard groups (e.g. at, de, us, world)
           GROUPS=$(find shards -maxdepth 1 -name '*.idx' -printf '%f\n' | sed -E 's/(\.[0-9]+)?\.idx$//' | sort -u)
+          echo "Publishing shard groups: $(printf '%s' "$GROUPS" | tr '\n' ' ')"
 
           push_one() {
             cc="$1"
@@ -207,18 +208,31 @@ jobs:
             return 1
           }
 
-          (
-            cd shards
-            for cc in $GROUPS; do
-              files=()
-              [ -f "${cc}.idx" ] && files+=("${cc}.idx")
-              for extra in "${cc}".*.idx; do
-                [ -f "$extra" ] && files+=("$extra")
-              done
-              [ "${#files[@]}" -gt 0 ] || continue
-              push_one "$cc" "${files[@]}"
+          pushed=0
+          pushd shards >/dev/null
+          shopt -s nullglob
+          for cc in $GROUPS; do
+            files=()
+            if [ -f "${cc}.idx" ]; then
+              files+=("${cc}.idx")
+            fi
+            for extra in "${cc}".*.idx; do
+              if [ -f "$extra" ]; then
+                files+=("$extra")
+              fi
             done
-          )
+            if [ "${#files[@]}" -eq 0 ]; then
+              continue
+            fi
+            push_one "$cc" "${files[@]}"
+            pushed=$((pushed + 1))
+          done
+          shopt -u nullglob
+          popd >/dev/null
+          if [ "$pushed" -lt 1 ]; then
+            echo "No shard groups were pushed" >&2
+            exit 1
+          fi
 
           # Update catalog index (merging with previous index when doing a partial build)
           mkdir -p prev-index

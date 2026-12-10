@@ -1,0 +1,67 @@
+# Quick-start Tachyon with prebuilt weekly shards from GHCR (no local build required).
+#
+# Usage:
+#   docker compose up                            # Austria (at) by default
+#   TACHYON_SHARDS="at de ch" docker compose up  # any space-separated country codes (+ optional "world")
+#
+# Query:
+#   curl 'http://127.0.0.1:8789/api?q=stephansp&lat=48.21&lon=16.37&limit=1'
+
+services:
+  init-shards:
+    image: curlimages/curl:8.13.0
+    user: "0:0"
+    environment:
+      TACHYON_SHARDS: "${TACHYON_SHARDS:-at}"
+    volumes:
+      - tachyon-shards:/data
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        REPO="marselnenaj/tachyon/shards"
+        TOKEN=$$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:$${REPO}:pull" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+        for raw in $$TACHYON_SHARDS; do
+          cc=$$(printf '%s' "$$raw" | tr '[:upper:]' '[:lower:]')
+          case "$$cc" in
+            world|index|[a-z][a-z]) ;;
+            *) echo "Invalid shard: $$raw" >&2; exit 1 ;;
+          esac
+          TAG="v3-$$cc"
+          MANIFEST=$$(curl -fsSL -H "Authorization: Bearer $${TOKEN}" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/$${REPO}/manifests/$${TAG}")
+          printf '%s' "$$MANIFEST" | tr -d '\n\r' | awk -F'"digest":"sha256:' '{
+            for (i = 2; i <= NF; i++) {
+              d = $$i; sub(/".*$$/, "", d)
+              t = $$i
+              if (index(t, "org.opencontainers.image.title")) {
+                sub(/^.*"org\.opencontainers\.image\.title"[[:space:]]*:[[:space:]]*"/, "", t)
+                sub(/".*$$/, "", t)
+                print d " " t
+              }
+            }
+          }' | while IFS=' ' read -r digest title; do
+            case "$$title" in */*|*..*) exit 1 ;; esac
+            dest="/data/$$title"
+            if [ -f "$$dest" ] && [ "$$(sha256sum "$$dest" | awk '{print $$1}')" = "$$digest" ]; then
+              echo "$$title: up to date"
+              continue
+            fi
+            echo "Downloading $$title ($$TAG)..."
+            curl -fSL --retry 3 --retry-delay 5 -H "Authorization: Bearer $${TOKEN}" "https://ghcr.io/v2/$${REPO}/blobs/sha256:$${digest}" -o "$${dest}.part"
+            [ "$$(sha256sum "$${dest}.part" | awk '{print $$1}')" = "$$digest" ]
+            mv -f "$${dest}.part" "$$dest"
+          done
+        done
+
+  tachyon:
+    image: ghcr.io/marselnenaj/tachyon:latest
+    depends_on:
+      init-shards:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8789:8789"
+    volumes:
+      - tachyon-shards:/data:ro
+    restart: unless-stopped
+
+volumes:
+  tachyon-shards:

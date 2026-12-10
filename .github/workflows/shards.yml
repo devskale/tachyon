@@ -176,8 +176,8 @@ jobs:
           EOF
 
           # Collect unique shard groups (e.g. at, de, us, world)
-          GROUPS=$(find shards -maxdepth 1 -name '*.idx' -printf '%f\n' | sed -E 's/(\.[0-9]+)?\.idx$//' | sort -u)
-          echo "Publishing shard groups: $(printf '%s' "$GROUPS" | tr '\n' ' ')"
+          SHARD_GROUPS=$(find shards -maxdepth 1 -name '*.idx' -printf '%f\n' | sed -E 's/(\.[0-9]+)?\.idx$//' | sort -u)
+          echo "Publishing shard groups: $(printf '%s' "$SHARD_GROUPS" | tr '\n' ' ')"
 
           push_one() {
             cc="$1"
@@ -211,7 +211,7 @@ jobs:
           pushed=0
           pushd shards >/dev/null
           shopt -s nullglob
-          for cc in $GROUPS; do
+          for cc in $SHARD_GROUPS; do
             files=()
             if [ -f "${cc}.idx" ]; then
               files+=("${cc}.idx")

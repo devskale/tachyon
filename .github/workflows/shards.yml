@@ -109,28 +109,53 @@ jobs:
             fi
           fi
 
+          download_resumable() {
+            url="$1"
+            out="$2"
+            for attempt in 1 2 3 4 5 6 7 8; do
+              if curl -fSL -C - -A "$UA" --connect-timeout 30 --speed-limit 10000 --speed-time 60 "$url" -o "$out"; then
+                return 0
+              fi
+              echo "Download attempt $attempt for $out interrupted, resuming in 15s..." >&2
+              sleep 15
+            done
+            echo "Failed to download $url after 8 attempts" >&2
+            return 1
+          }
+
           if [ "$COUNTRIES" = "at" ]; then
-            echo "Streaming Austria extract..."
+            echo "Downloading Austria extract..."
+            download_resumable "$AT_URL" at.jsonl.zst
             if [ -n "$BEV_DIR" ]; then
-              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+              zstd -dc at.jsonl.zst | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
             else
-              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --out shards
+              zstd -dc at.jsonl.zst | tachyon build --dump - --only at --out shards
             fi
+            rm -f at.jsonl.zst
           elif [ -n "$COUNTRIES" ]; then
-            echo "Streaming planet dump for countries: $COUNTRIES..."
-            curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$PLANET_URL" | zstd -dc | tachyon build --dump - --only "$COUNTRIES" --out shards
+            echo "Downloading planet dump for countries: $COUNTRIES..."
+            download_resumable "$PLANET_URL" planet.jsonl.zst
+            zstd -dc planet.jsonl.zst | tachyon build --dump - --only "$COUNTRIES" --out shards
+            rm -f planet.jsonl.zst
             if [ "$WANTS_AT" = "1" ] && [ -n "$BEV_DIR" ]; then
               echo "Rebuilding at.idx with Austrian BEV register..."
               rm -f shards/at.idx shards/at.*.idx
-              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+              download_resumable "$AT_URL" at.jsonl.zst
+              zstd -dc at.jsonl.zst | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+              rm -f at.jsonl.zst
             fi
           else
-            echo "Streaming full planet dump..."
-            curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$PLANET_URL" | zstd -dc | tachyon build --dump - --out shards --world
+            echo "Downloading full planet dump..."
+            download_resumable "$PLANET_URL" planet.jsonl.zst
+            echo "Building full planet shards + world.idx..."
+            zstd -dc planet.jsonl.zst | tachyon build --dump - --out shards --world
+            rm -f planet.jsonl.zst
             if [ -n "$BEV_DIR" ]; then
               echo "Rebuilding at.idx with Austrian BEV register..."
               rm -f shards/at.idx shards/at.*.idx
-              curl -fsSL -A "$UA" --retry 3 --retry-delay 15 "$AT_URL" | zstd -dc | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+              download_resumable "$AT_URL" at.jsonl.zst
+              zstd -dc at.jsonl.zst | tachyon build --dump - --only at --register-at "$BEV_DIR" --out shards
+              rm -f at.jsonl.zst
             fi
           fi
           rm -rf bev

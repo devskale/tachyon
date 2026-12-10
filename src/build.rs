@@ -420,7 +420,13 @@ impl Builder {
         let rank = match p.kind {
             Kind::Street => 1,
             Kind::Place => format::atype(&p.atype) | format::psize(&p.key, &p.value) << 4,
-            _ => 0,
+            _ => {
+                if p.atype.is_empty() {
+                    0
+                } else {
+                    format::atype(&p.atype)
+                }
+            }
         };
         let lang_names: Vec<(u8, u32)> = p.lang_names.iter().map(|(l, s)| (*l, self.strs.id(s))).collect();
         let d = Draft {

@@ -621,3 +621,69 @@ fn reverse_filtered_layer_street_not_crowded_out_by_houses() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn poi_preserves_address_type_and_layer_filter() {
+    let sample = r#"{"type":"NominatimDumpFile","content":{"data_timestamp":"2026-11-29T00:00:00Z"}}
+{"type":"CountryInfo","content":{"li":{"name":"Liechtenstein","en":"Liechtenstein","de":"Liechtenstein"}}}
+{"type":"Place","content":[{"object_type":"R","object_id":1,"osm_key":"place","osm_value":"city","address_type":"city","importance":0.45,"name":{"name":"Vaduz"},"country_code":"li","centroid":[9.5215,47.1415]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":2,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"9490"},"address":{"city":"Vaduz"},"country_code":"li","centroid":[9.5220,47.1410]}]}
+{"type":"Place","content":[{"object_type":"W","object_id":3,"osm_key":"place","osm_value":"square","address_type":"locality","importance":0.10,"name":{"name":"Peter-Kaiser-Platz"},"address":{"city":"Vaduz"},"country_code":"li","centroid":[9.5222,47.1412]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":4,"osm_key":"amenity","osm_value":"cafe","address_type":"house","importance":0.10,"name":{"name":"Café Vaduz"},"address":{"street":"Städtle","city":"Vaduz"},"housenumber":"10","postcode":"9490","country_code":"li","centroid":[9.5221,47.1411]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":5,"osm_key":"shop","osm_value":"bakery","importance":0.08,"name":{"name":"Bäckerei Vaduz"},"address":{"street":"Städtle","city":"Vaduz"},"postcode":"9490","country_code":"li","centroid":[9.5223,47.1413]}]}
+"#;
+    let dir = std::env::temp_dir().join(format!("tachyon-test-atype-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = Builder::new("li", 0);
+    dump::read(std::io::Cursor::new(sample), 1, |ev| match ev {
+        dump::Event::Header(d) => b.data_date = d,
+        dump::Event::Countries(c) => b.countries = c,
+        dump::Event::Place(p) => b.add(&p),
+    })
+    .unwrap();
+    b.finish(&dir.join("li.idx"), "test").unwrap();
+
+    let w = World::open(&dir).unwrap();
+    let hits = w.search(&Query { q: "9490".into(), limit: 10, ..Default::default() });
+    let f_pc_other = tachyon::world::Filter::parse(&["place:postcode"], &["other"]);
+    let f_pc_house = tachyon::world::Filter::parse(&["place:postcode"], &["house"]);
+    let other_hits: Vec<_> = hits.iter().copied().filter(|h| w.keeps(&f_pc_other, h)).collect();
+    let house_hits: Vec<_> = hits.iter().copied().filter(|h| w.keeps(&f_pc_house, h)).collect();
+    assert_eq!(other_hits.len(), 1);
+    assert!(house_hits.is_empty());
+    assert_eq!(w.photon_json(&other_hits, "de"), w.photon_json_tree(&other_hits, "de"));
+    let j: serde_json::Value = serde_json::from_str(&w.photon_json(&other_hits, "de")).unwrap();
+    assert_eq!(j["features"][0]["properties"]["name"], "9490");
+    assert_eq!(j["features"][0]["properties"]["type"], "other");
+    assert_eq!(j["features"][0]["properties"]["osm_key"], "place");
+    assert_eq!(j["features"][0]["properties"]["osm_value"], "postcode");
+
+    // Reverse layer filtering respects POI address_type as well
+    let rev_other = w.reverse_filtered(9.5220, 47.1410, 10, 0.5, Some(&f_pc_other));
+    assert_eq!(rev_other.len(), 1);
+    assert!(w.reverse_filtered(9.5220, 47.1410, 10, 0.5, Some(&f_pc_house)).is_empty());
+
+    let f_loc = tachyon::world::Filter::parse(&[], &["locality"]);
+    let rev_loc = w.reverse_filtered(9.5220, 47.1410, 10, 0.5, Some(&f_loc));
+    assert_eq!(rev_loc.len(), 1);
+    let jl: serde_json::Value = serde_json::from_str(&w.photon_json(&rev_loc, "de")).unwrap();
+    assert_eq!(jl["features"][0]["properties"]["name"], "Peter-Kaiser-Platz");
+    assert_eq!(jl["features"][0]["properties"]["type"], "locality");
+
+    // Normal POI with address_type=house and POI without address_type both remain layer=house
+    let f_house = tachyon::world::Filter::parse(&[], &["house"]);
+    let rev_house = w.reverse_filtered(9.5220, 47.1410, 10, 0.5, Some(&f_house));
+    let house_names: Vec<String> = serde_json::from_str::<serde_json::Value>(&w.photon_json(&rev_house, "de")).unwrap()["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["properties"]["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(house_names.contains(&"Café Vaduz".to_string()));
+    assert!(house_names.contains(&"Bäckerei Vaduz".to_string()));
+    assert!(!house_names.contains(&"9490".to_string()));
+    assert!(!house_names.contains(&"Peter-Kaiser-Platz".to_string()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

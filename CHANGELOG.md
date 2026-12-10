@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.9 (2026-12-10)
+
+Preserved `address_type` for non-place, non-street features (fixing postcode centres being classified as `type=house` instead of `type=other` and excluded by `layer=other`), Homebrew tap installation, and resumable planet downloads for the prebuilt shard workflow. Thanks to @heldchen (Thomas, #20).
+
+### Fixes and packaging
+- **Preserve POI `address_type` and `layer` classification (#20):** `Builder::add` now records `format::atype(&p.atype)` in the low 4 bits of `Ent::rank` for `Kind::Poi` entries (0 extra bytes in the shard format, defaulting to `0` = `house` when omitted) and `osm.rs` assigns matching `address_type` values (`other` for `place=postcode`, `natural=*`, `leisure=park|nature_reserve`; `locality` for `place=square`) on direct PBF builds. `World::reverse_filtered`, `World::photon_json`, `World::photon_json_tree`, and `World::hit_tags` now read `ATYPE[(e.rank & 15).min(8)]` uniformly for places and POIs, so `place:postcode` features (such as `9490` Vaduz, `8001` Zurich, `8200` Schaffhausen, `104 31` Athens) return `type=other`, match `layer=other`, and are excluded from `layer=house`. Fully backwards-compatible with existing `v3` shards (rebuild shards to pick up the stored `address_type` bits).
+- **Homebrew tap:** Added `brew install marselnenaj/tap/tachyon` to `README.md`.
+- **Prebuilt OCI shards workflow:** Switched `.github/workflows/shards.yml` from single-stream piping to resumable downloads (`curl -C -` with automatic retries) so transient TLS resets during full-planet builds never abort the build.
+
+### Before vs after (`v0.1.8` vs `v0.1.9`, release build)
+
+Measured on the same machine (3 alternating A/B runs median, 8 server workers on CPUs 0-7, `--answer-cache-mb 0`, `at.idx`):
+
+| Metric | `v0.1.8` | `v0.1.9` | Delta |
+| --- | ---: | ---: | ---: |
+| **Postcode classification (#20)** (`104 31` Athens, rebuilt `gr.idx`) | `type=house`, excluded by `layer=other` | **`type=other`**, returned by `layer=other`, excluded by `layer=house` | **Fixed (#20)** |
+| **`/api` forward throughput** (`at.idx`, 8 workers) | 23,126 req/s | **23,558 req/s** | +1.87 % |
+| **`/reverse` unfiltered throughput** (`at.idx`, 8 workers) | 17,352 req/s | 17,309 req/s | -0.25 % (unchanged) |
+| **`/reverse?layer=street` throughput** (`at.idx`, 8 workers) | 16,490 req/s | 16,474 req/s | -0.10 % (unchanged) |
+| **`/reverse?layer=other` throughput** (`at.idx`, 8 workers) | 22,902 req/s | **23,267 req/s** | +1.59 % |
+| **`/reverse?osm_tag=amenity` throughput** (`at.idx`, 8 workers) | 22,707 req/s | 22,501 req/s | -0.91 % (unchanged) |
+| **AT reverse accuracy** (`at-reverse-8`, existing `at.idx`) | 329/434 (MRR 0.8218) | 329/434 (MRR 0.8218) | 0 regressions |
+
 ## 0.1.8 (2026-12-10)
 
 In-search filtering for `/reverse` (fixing `layer` / `osm_tag` truncation and speeding up filtered reverse lookups by +47 % to +66 %), consistent decimal MB formatting across CLI commands, and `/reverse` radius unit docs. Thanks to @devskale (#17) and @rxolve (#16).

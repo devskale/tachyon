@@ -616,14 +616,14 @@ impl World {
         let allow_houses = f.is_none_or(Filter::allows_house_number);
         let has_tag_filter = f.is_some_and(|f| !f.include.is_empty() || !f.exclude.is_empty());
         // Precompute per-layer acceptance once so inner grid cells never compare layer strings.
-        let (allow_street_layer, allow_poi_layer, allow_place_atype) = match f.filter(|f| !f.layers.is_empty()) {
-            None => (true, true, [true; 9]),
+        let allow_atype = match f.filter(|f| !f.layers.is_empty()) {
+            None => [true; 9],
             Some(f) => {
                 let mut at = [false; 9];
                 for (idx, name) in ATYPE.iter().enumerate() {
                     at[idx] = f.layers.iter().any(|l| l == name);
                 }
-                (f.layers.iter().any(|l| l == "street"), f.layers.iter().any(|l| l == "house"), at)
+                at
             }
         };
         let max_d = radius_km * 1000.0;
@@ -679,11 +679,7 @@ impl World {
                                 return;
                             }
                             let e = s.ent(id);
-                            let mut entry_ok = match e.kind {
-                                1 => allow_street_layer,
-                                0 => allow_place_atype[(e.rank & 15).min(8) as usize],
-                                _ => allow_poi_layer,
-                            };
+                            let mut entry_ok = allow_atype[ent_atype(&e)];
                             let mut cc_ok: Option<bool> = None;
                             if let Some(want_cc) = f.and_then(|f| f.country.as_deref()) {
                                 if entry_ok || (allow_houses && e.nnum > 0) {
@@ -822,11 +818,7 @@ impl World {
             } else {
                 put(&mut props, "osm_key", class.key);
                 put(&mut props, "osm_value", class.value);
-                let t = match e.kind {
-                    1 => "street",
-                    0 => ATYPE[(e.rank & 15).min(8) as usize],
-                    _ => "house",
-                };
+                let t = ATYPE[ent_atype(&e)];
                 props.push(("type", t.into(), true));
                 put(&mut props, "name", name);
                 put(&mut props, "street", e.street);
@@ -930,17 +922,7 @@ impl World {
             } else {
                 put("osm_key", s.str(class.key));
                 put("osm_value", s.str(class.value));
-                put(
-                    "type",
-                    Some(
-                        match e.kind {
-                            1 => "street",
-                            0 => ATYPE[(e.rank & 15).min(8) as usize],
-                            _ => "house",
-                        }
-                        .to_string(),
-                    ),
-                );
+                put("type", Some(ATYPE[ent_atype(&e)].to_string()));
                 put("name", name);
                 put("street", s.str(e.street));
                 put("housenumber", s.str(e.hnr));
@@ -1056,11 +1038,7 @@ impl World {
             return ("place".into(), "house".into(), "house", cc);
         }
         let class = s.class(e.class);
-        let t = match e.kind {
-            1 => "street",
-            0 => ATYPE[(e.rank & 15).min(8) as usize],
-            _ => "house",
-        };
+        let t = ATYPE[ent_atype(&e)];
         (s.str(class.key).unwrap_or_default(), s.str(class.value).unwrap_or_default(), t, cc)
     }
 
@@ -1075,5 +1053,16 @@ impl World {
             && !f.exclude.iter().any(is)
             && (f.layers.is_empty() || f.layers.iter().any(|l| l == t))
             && f.country.as_ref().is_none_or(|c| c.eq_ignore_ascii_case(&cc))
+    }
+}
+
+/// Photon `type` / layer index in `ATYPE` for an entry (`e.rank`'s low 4 bits store `atype`, while
+/// streets are always `"street"`). Older shards store `0` (`"house"`) on POI entries.
+#[inline]
+fn ent_atype(e: &crate::format::Ent<'_>) -> usize {
+    if e.kind == 1 {
+        1
+    } else {
+        (e.rank & 15).min(8) as usize
     }
 }

@@ -44,7 +44,9 @@ That pulls the requested prebuilt shards (verified by SHA-256), starts Tachyon o
 Prebuilt static binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with `SHA256SUMS` are attached to [GitHub Releases](https://github.com/marselnenaj/tachyon/releases):
 
 ```sh
-# Install tachyon (verifies SHA-256)
+# Install tachyon (Homebrew or curl installer with SHA-256 verification)
+brew install marselnenaj/tap/tachyon
+# or:
 curl -fsSL https://raw.githubusercontent.com/marselnenaj/tachyon/main/scripts/install.sh | sh
 
 # Pull one or more prebuilt shards (uses curl only, verifies OCI SHA-256)

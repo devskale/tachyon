@@ -725,11 +725,15 @@ fn to_place(
     if kind == Kind::Place && name.eq_ignore_ascii_case(&city) {
         city.clear();
     }
-    let atype = match (kind, value) {
-        (Kind::Street, _) => "street",
-        (Kind::Place, "city" | "town" | "village" | "municipality") => "city",
-        (Kind::Place, "suburb" | "quarter" | "neighbourhood" | "borough") => "district",
-        (Kind::Place, _) => "locality",
+    let atype = match (kind, key, value) {
+        (Kind::Street, _, _) => "street",
+        (Kind::Place, _, "city" | "town" | "village" | "municipality") => "city",
+        (Kind::Place, _, "suburb" | "quarter" | "neighbourhood" | "borough") => "district",
+        (Kind::Place, _, _) => "locality",
+        (Kind::Poi, "place", "postcode")
+        | (Kind::Poi, "natural", _)
+        | (Kind::Poi, "leisure", "park" | "nature_reserve") => "other",
+        (Kind::Poi, "place", "square") => "locality",
         _ => "house",
     };
     let postcode = match tag(tags, "addr:postcode") {

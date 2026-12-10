@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.10 (2026-12-10)
+
+Numeric postcode prefix autocomplete and dictionary-aware multi-shard routing for numeric-only queries. Thanks to @heldchen (Thomas, #21).
+
+### Fixes and performance
+- **Numeric postcode prefix autocomplete (#21):** When a query contains only numeric tokens (such as `949` or `800` while typing a postcode), `search_shard` already clears `nums` and searches the tokens against the shard dictionary, and now also sets `last_text = true` so the trailing numeric token enables prefix expansion (`dict.prefix_range`). Exact lookups (`9490`, `8001`) keep full-exact ranking, street + house number queries (`Mariahilfer Strasse 120`) are untouched, and the fix works immediately on existing `v3` shards without rebuilding.
+- **Numeric-only multi-shard routing (#21):** In `World::guess`, digit tokens are only skipped when the query also contains text words (for house numbers). For numeric-only queries like `949` or `800`, `guess()` now checks each shard's `WordBloom` and dictionary prefix range so only shards that actually index matching postcodes/numbers are queried (`X-Shards: li` for `949` and `X-Shards: ch` for `800` instead of fanning out to both).
+
+### Before vs after (`v0.1.9` vs `v0.1.10`, release build)
+
+Measured on the same machine and existing `v3` shards (3 alternating A/B runs median, 8 server workers on CPUs 0-7, 16 load clients on CPUs 8-15, `--answer-cache-mb 0`, no shard rebuild):
+
+| Metric | `v0.1.9` | `v0.1.10` | Delta |
+| --- | ---: | ---: | ---: |
+| **CH+LI `q=949` (`osm_tag=place:postcode`)** | 0 hits (`X-Shards: ch,li`) | **9 hits (`9490`-`9498`, `X-Shards: li`)** | **Fixed (#21), 1 shard** |
+| **CH+LI `q=800` (`osm_tag=place:postcode`)** | 0 hits (`X-Shards: ch,li`) | **7 hits (`8001`-`8008`, `X-Shards: ch`)** | **Fixed (#21), 1 shard** |
+| **CH+LI `q=9490` / `q=8001`** | 1 hit (`X-Shards: ch,li`) | **1 hit (`X-Shards: li` / `ch`)** | **Half shards queried** |
+| **AT sealed accuracy** (`at-drawn-20261208`, 5,216 queries) | 4,952 Top-1 (MRR 0.9582) | **4,952 Top-1 (MRR 0.9582)** | 0 regressions |
+| **AT forward throughput** (`at.idx`, 16 clients) | 24,519 req/s (p50 0.4 ms / p95 2.0 ms) | 24,447 req/s (p50 0.4 ms / p95 2.0 ms) | -0.29 % (unchanged) |
+
 ## 0.1.9 (2026-12-10)
 
 Preserved `address_type` for non-place, non-street features (fixing postcode centres being classified as `type=house` instead of `type=other` and excluded by `layer=other`), Homebrew tap installation, and resumable planet downloads for the prebuilt shard workflow. Thanks to @heldchen (Thomas, #20).

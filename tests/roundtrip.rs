@@ -687,3 +687,63 @@ fn poi_preserves_address_type_and_layer_filter() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn numeric_postcode_prefix_autocomplete_across_shards() {
+    let sample_ch = r#"{"type":"NominatimDumpFile","content":{"data_timestamp":"2026-11-29T00:00:00Z"}}
+{"type":"CountryInfo","content":{"ch":{"name":"Schweiz","en":"Switzerland","de":"Schweiz"}}}
+{"type":"Place","content":[{"object_type":"N","object_id":10,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"8001"},"address":{"city":"Zürich"},"country_code":"ch","centroid":[8.5417,47.3769]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":11,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"8002"},"address":{"city":"Zürich"},"country_code":"ch","centroid":[8.5320,47.3660]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":12,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"8004"},"address":{"city":"Zürich"},"country_code":"ch","centroid":[8.5240,47.3750]}]}
+"#;
+    let sample_li = r#"{"type":"NominatimDumpFile","content":{"data_timestamp":"2026-11-29T00:00:00Z"}}
+{"type":"CountryInfo","content":{"li":{"name":"Liechtenstein","en":"Liechtenstein","de":"Liechtenstein"}}}
+{"type":"Place","content":[{"object_type":"N","object_id":20,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"9490"},"address":{"city":"Vaduz"},"country_code":"li","centroid":[9.5220,47.1410]}]}
+{"type":"Place","content":[{"object_type":"N","object_id":21,"osm_key":"place","osm_value":"postcode","address_type":"other","importance":0.12,"name":{"name":"9494"},"address":{"city":"Schaan"},"country_code":"li","centroid":[9.5100,47.1660]}]}
+"#;
+    let dir = std::env::temp_dir().join(format!("tachyon-test-pc-pfx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (cc, raw) in [("ch", sample_ch), ("li", sample_li)] {
+        let mut b = Builder::new(cc, 0);
+        dump::read(std::io::Cursor::new(raw), 1, |ev| match ev {
+            dump::Event::Header(d) => b.data_date = d,
+            dump::Event::Countries(c) => b.countries = c,
+            dump::Event::Place(p) => b.add(&p),
+        })
+        .unwrap();
+        b.finish(&dir.join(format!("{cc}.idx")), "test").unwrap();
+    }
+
+    let w = World::open(&dir).unwrap();
+    let f_pc = tachyon::world::Filter::parse(&["place:postcode"], &[]);
+    let names_for = |q: &str| -> (Vec<String>, Vec<String>) {
+        let (hits, asked) = w.search_traced(&Query { q: q.into(), limit: 20, ..Default::default() });
+        let kept: Vec<_> = hits.into_iter().filter(|h| w.keeps(&f_pc, h)).collect();
+        let j: serde_json::Value = serde_json::from_str(&w.photon_json(&kept, "de")).unwrap();
+        let names = j["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["properties"]["name"].as_str().map(str::to_string))
+            .collect();
+        let shards = asked.into_iter().map(|i| w.shards[i].meta.cc.clone()).collect();
+        (names, shards)
+    };
+
+    let (n949, s949) = names_for("949");
+    assert!(n949.contains(&"9490".to_string()) && n949.contains(&"9494".to_string()), "got {n949:?}");
+    assert_eq!(s949, vec!["li"]);
+
+    let (n9490, _) = names_for("9490");
+    assert_eq!(n9490, vec!["9490"]);
+
+    let (n800, s800) = names_for("800");
+    assert!(n800.contains(&"8001".to_string()) && n800.contains(&"8002".to_string()) && n800.contains(&"8004".to_string()), "got {n800:?}");
+    assert_eq!(s800, vec!["ch"]);
+
+    let (n8001, _) = names_for("8001");
+    assert_eq!(n8001, vec!["8001"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

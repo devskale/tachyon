@@ -600,7 +600,7 @@ fn search_shard(s: &Shard, shard: u16, p: &Query, memo: Option<&Memo>) -> (Vec<H
         return (vec![], false, false);
     }
     let digit = |w: &str| w.as_bytes()[0].is_ascii_digit();
-    let last_text = !digit(all.last().unwrap());
+    let mut last_text = !digit(all.last().unwrap());
     // House numbers are read from the query as typed, so "4/2" and "12-14" stay one house number: its digits and
     // letters, and how many of them are the leading number. A number inside a name ("国道266号", "US-101") is a
     // word of the text like any other.
@@ -609,9 +609,10 @@ fn search_shard(s: &Shard, shard: u16, p: &Query, memo: Option<&Memo>) -> (Vec<H
     let text = words_of(&parsed.text, s.meta.langs);
     let mut words: Vec<&str> = text.iter().take(MAX_WORDS).map(String::as_str).collect();
     if words.is_empty() {
-        // only numbers: a postcode, or a name that is a number
+        // only numbers: a postcode, or a name that is a number; allow prefix autocomplete on the last token
         words = all.iter().take(MAX_WORDS).map(String::as_str).collect();
         nums.clear();
+        last_text = true;
     }
     let after_comma_mask: u32 = if let Some((_, after)) = p.q.split_once(',') {
         let after_words = text::words(after, s.meta.langs);

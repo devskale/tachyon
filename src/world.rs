@@ -476,8 +476,11 @@ impl World {
             }
             let words = search::words_of(&p.q, s.meta.langs);
             let n = words.len();
+            // Skip house numbers when the query also has text words; for numeric-only queries (e.g. postcode
+            // prefixes like "949" or "800"), check the shard's dictionary so only shards that index them are asked.
+            let skip_digits = words.iter().any(|w| !w.as_bytes()[0].is_ascii_digit());
             let may_have = words.iter().enumerate().all(|(k, w)| {
-                w.as_bytes()[0].is_ascii_digit()
+                (skip_digits && w.as_bytes()[0].is_ascii_digit())
                     || if k + 1 == n {
                         s.may_have_prefix(w)
                     } else {
@@ -494,7 +497,7 @@ impl World {
             }
             let dict = s.dict();
             let all = words.iter().enumerate().all(|(k, w)| {
-                w.as_bytes()[0].is_ascii_digit()
+                (skip_digits && w.as_bytes()[0].is_ascii_digit())
                     || if k + 1 == n {
                         let (a, b) = dict.prefix_range(w);
                         b > a

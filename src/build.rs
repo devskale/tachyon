@@ -494,6 +494,11 @@ impl Builder {
                 *m = (n, part);
             }
         }
+        // in street order: new tuples are numbered as they are first seen, and a HashMap's order changes per run
+        let mut most: Vec<_> = most.into_iter().collect();
+        most.sort_unstable_by_key(|e| e.0);
+        let mut above: Vec<_> = above.into_iter().collect();
+        above.sort_unstable_by_key(|e| e.0);
         for (t, (_, part)) in most {
             let mut k = self.adms[self.drafts[t as usize].adm as usize];
             k[1] = part;
